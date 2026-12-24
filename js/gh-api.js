@@ -555,7 +555,7 @@ window.API = (() => {
         db.activity_sessions.unshift(active);
       }
       saveDB(db);
-      return { active };
+      return { active, stopped: open || null };
     }
 
     if (method === 'POST' && p === '/api/activity/close-work') {
@@ -581,7 +581,7 @@ window.API = (() => {
       });
       saveDB(db);
       const sum = getActivitySummary(db, todayStr(), user.id);
-      return { ok: true, today_user: sum.users[0] || {} };
+      return { ok: true, stopped: open || null, today_user: sum.users[0] || {} };
     }
 
     if (method === 'POST' && p === '/api/activity/counter') {
@@ -979,23 +979,40 @@ window.API = (() => {
       const rep = buildReport(db, rm[1]);
       const allAtts = (db.attachments || []).map((a) => {
         const tk = a.task_id ? db.tasks.find((t) => t.id === a.task_id) : null;
+        const sess = a.activity_session_id ? db.activity_sessions.find((s) => s.id === a.activity_session_id) : null;
         return {
           ...a,
-          task_title: tk ? tk.title : 'General Work',
+          task_title: tk ? tk.title : (sess ? `Activity: ${sess.activity_type}` : 'General Work'),
           assignee_id: tk ? tk.assignee_id : a.uploaded_by,
           kind: a.kind || (a.task_id ? 'task' : 'activity'),
         };
       });
+      const daySessions = db.activity_sessions
+        .filter((s) => dateOf(s.started_at) === rm[1])
+        .map((s) => {
+          const u = db.users.find((x) => x.id === s.user_id);
+          const tk = s.task_id ? db.tasks.find((t) => t.id === s.task_id) : null;
+          return {
+            ...s,
+            user_name: u ? u.name : 'Unknown',
+            avatar_color: u ? u.avatar_color : '#64748b',
+            task_title: tk ? tk.title : (s.task_title || null),
+            effective_seconds: effectiveSessionSeconds(s),
+            proof_files: allAtts.filter((a) => a.activity_session_id === s.id),
+          };
+        });
       rep.attachments = allAtts;
+      rep.activity_sessions = daySessions;
       rep.tasks = rep.tasks.map((t) => ({
         ...t,
         proof_files: allAtts.filter((a) => a.task_id === t.id),
-        stop_notes: db.task_logs.filter((l) => l.task_id === t.id && (l.action === 'status_changed' || l.action === 'updated') && String(l.note || '').trim()).slice(-5).reverse(),
+        stop_notes: db.task_logs.filter((l) => l.task_id === t.id && (isAdmin ? ['status_changed', 'updated', 'comment', 'admin_note'] : ['status_changed', 'updated', 'comment']).includes(l.action) && String(l.note || '').trim()).slice(-10).reverse(),
       }));
       const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
       if (filterUid > 0) {
         rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
         rep.tasks = rep.tasks.filter((t) => t.assignee_id === filterUid);
+        rep.activity_sessions = daySessions.filter((s) => s.user_id === filterUid);
         rep.attachments = allAtts.filter((a) => a.uploaded_by === filterUid || a.assignee_id === filterUid);
         const sb = rep.staff_breakdown[0];
         if (sb) {
