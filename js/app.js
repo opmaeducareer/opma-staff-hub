@@ -806,15 +806,15 @@
         }
         const filesEl = document.getElementById('cw-files');
         const prevSessionId = state.myActivity?.id || null;
+        const res = await API.post('/api/activity/close-work', { note });
         let uploadedCount = 0;
         if (filesEl && filesEl.files.length > 0) {
           if (linkedTaskId) {
             uploadedCount = await uploadFilesToTask(linkedTaskId, filesEl.files);
           } else {
-            uploadedCount = await uploadFilesToActivity(prevSessionId, filesEl.files);
+            uploadedCount = await uploadFilesToActivity(res.stopped?.id || prevSessionId || null, filesEl.files);
           }
         }
-        const res = await API.post('/api/activity/close-work', { note });
         state.myActivity = null;
         const u = res.today_user || {};
         updateCounterButtons(u);
@@ -1550,7 +1550,7 @@
                     <td><div class="row"><span class="avatar sm" style="background:${esc(s.avatar_color || '#64748b')}">${initials(s.user_name || '?')}</span><strong>${esc(s.user_name || 'Staff')}</strong></div></td>
                     <td>${actBadge(s.activity_type)}${s.task_title ? `<div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(s.task_title)}</div>` : `<div class="soft" style="font-size:11px;margin-top:3px;">General Work</div>`}</td>
                     <td class="mono muted" style="font-size:11.5px;">${fmtDateTime(s.started_at)}<div class="soft">→ ${s.ended_at ? fmtDateTime(s.ended_at) : 'Active now'}</div></td>
-                    <td class="mono" style="font-size:12px;">${fmtDurMin(Math.round((s.effective_seconds || s.duration_seconds || 0) / 60))}${(s.call_count || s.email_count) ? `<div class="soft" style="font-size:11px;">${s.call_count ? `${s.call_count} calls` : ''}${s.call_count && s.email_count ? ' · ' : ''}${s.email_count ? `${s.email_count} emails` : ''}</div>` : ''}</td>
+                    <td class="mono" style="font-size:12px;">${fmtWorkDur(s.effective_seconds || s.duration_seconds || 0)}${(s.call_count || s.email_count) ? `<div class="soft" style="font-size:11px;">${s.call_count ? `${s.call_count} ${s.call_count === 1 ? 'call' : 'calls'}` : ''}${s.call_count && s.email_count ? ' · ' : ''}${s.email_count ? `${s.email_count} ${s.email_count === 1 ? 'email' : 'emails'}` : ''}</div>` : ''}</td>
                     <td style="max-width:300px;white-space:pre-line;font-size:12px;">${esc(s.note || '—')}</td>
                     <td>
                       ${(s.proof_files || []).length ? `
