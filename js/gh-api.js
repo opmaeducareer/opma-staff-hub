@@ -497,19 +497,47 @@ window.API = (() => {
     if (method === 'POST' && p === '/api/activity/switch') {
       const type = String(body.activity_type || '').toLowerCase();
       const taskId = body.task_id ? Number(body.task_id) : null;
+      const stopNote = String(body.stop_note || body.note || '').trim();
       const ts = nowIso();
       const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
+      const isStopping = type === 'stop' || type === 'idle';
+      const isSwitching = Boolean(
+        open && (
+          isStopping ||
+          open.activity_type !== type ||
+          Number(open.task_id || 0) !== Number(taskId || 0)
+        )
+      );
+      if (isSwitching && !stopNote) {
+        throw new Error('Please add a note before stopping or changing your current task/activity.');
+      }
       if (open) {
         open.ended_at = ts;
         open.duration_seconds = Math.max(0, Math.floor((Date.parse(ts) - Date.parse(open.started_at)) / 1000));
+        if (isSwitching && stopNote) {
+          const tag = `[Stopped] ${stopNote}`;
+          open.note = open.note ? `${open.note} | ${tag}` : tag;
+        }
+        if (isSwitching && open.task_id && Number(open.task_id) !== Number(taskId || 0)) {
+          const oldTask = db.tasks.find((t) => t.id === Number(open.task_id));
+          if (oldTask && oldTask.active_started_at) {
+            oldTask.actual_seconds += Math.max(0, Math.floor((Date.now() - oldTask.active_started_at) / 1000));
+            oldTask.active_started_at = null;
+            oldTask.status = 'paused';
+            oldTask.updated_at = ts;
+            oldTask.completion_notes = oldTask.completion_notes ? `${oldTask.completion_notes}\n[Stopped] ${stopNote}` : `[Stopped] ${stopNote}`;
+            db.task_logs.push({ id: db.nextIds.log++, task_id: oldTask.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note: stopNote, created_at: ts });
+          }
+        }
       }
       let active = null;
-      if (type !== 'stop' && type !== 'idle') {
+      if (!isStopping) {
         const linked = taskId ? db.tasks.find((t) => t.id === taskId) : null;
         if (linked && type !== 'break' && (linked.status === 'pending' || linked.status === 'paused')) {
           linked.status = 'started';
           linked.started_at = linked.started_at || ts;
           linked.active_started_at = linked.active_started_at || Date.now();
+          linked.updated_at = ts;
         }
         active = {
           id: db.nextIds.activity++,
@@ -538,13 +566,17 @@ window.API = (() => {
       if (open) {
         open.ended_at = ts;
         open.duration_seconds = Math.max(0, Math.floor((Date.parse(ts) - Date.parse(open.started_at)) / 1000));
+        const tag = `[Stopped] ${note}`;
+        open.note = open.note ? `${open.note} | ${tag}` : tag;
       }
       db.tasks.forEach((t) => {
         if (t.assignee_id === user.id && t.active_started_at) {
           t.actual_seconds += Math.max(0, Math.floor((Date.now() - t.active_started_at) / 1000));
           t.active_started_at = null;
           t.status = 'paused';
+          t.updated_at = ts;
           t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
+          db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', new_value: 'paused', note, created_at: ts });
         }
       });
       saveDB(db);
@@ -754,15 +786,26 @@ window.API = (() => {
     if (method === 'POST' && tsm) {
       const t = db.tasks.find((x) => x.id === Number(tsm[1]));
       if (!t) throw new Error('Task not found');
+      const oldStatus = t.status;
       const ns = body.status;
       const note = String(body.note || '').trim();
-      if ((ns === 'paused' || ns === 'completed') && !note) {
-        throw new Error('Please add a work note before stopping or completing this task.');
+      const requiresNote = (
+        ns === 'paused' ||
+        ns === 'completed' ||
+        ns === 'pending' ||
+        (oldStatus !== 'pending' && oldStatus !== ns)
+      );
+      if (requiresNote && !note) {
+        throw new Error('Please add a note before stopping or changing this task.');
       }
       const nowMs = Date.now();
       if (ns === 'started' || ns === 'in_process') {
         if (!t.started_at) t.started_at = nowIso();
         if (!t.active_started_at) t.active_started_at = nowMs;
+        if (oldStatus !== 'pending' && oldStatus !== ns && note) {
+          const label = ns === 'in_process' ? 'In Process' : 'Started';
+          t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Changed → ${label}] ${note}` : `[Changed → ${label}] ${note}`;
+        }
       } else {
         if (t.active_started_at) {
           t.actual_seconds += Math.max(0, Math.floor((nowMs - t.active_started_at) / 1000));
@@ -773,11 +816,14 @@ window.API = (() => {
           if (note) t.completion_notes = note;
         } else if (ns === 'paused' && note) {
           t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
+        } else if (ns === 'pending' && note) {
+          t.completed_at = null;
+          t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Reset to Pending] ${note}` : `[Reset to Pending] ${note}`;
         }
       }
       t.status = ns;
       t.updated_at = nowIso();
-      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status', note: note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
+      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', old_value: oldStatus, new_value: ns, note: note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
       saveDB(db);
       return { task: enrichTask(db, t, true) };
     }
@@ -789,9 +835,21 @@ window.API = (() => {
       if (idx < 0) throw new Error('Task not found');
       if (method === 'GET') return { task: enrichTask(db, db.tasks[idx], true) };
       if (method === 'PATCH' && isAdmin) {
-        Object.assign(db.tasks[idx], body, { updated_at: nowIso() });
+        const cur = db.tasks[idx];
+        const { change_note, note, ...fields } = body;
+        const changeNote = String(change_note || note || '').trim();
+        const changed = ['title', 'description', 'assignee_id', 'priority', 'category', 'assigned_minutes', 'due_at', 'recurring_rule']
+          .some((k) => fields[k] !== undefined && String(fields[k] ?? '') !== String(cur[k] ?? ''));
+        if (changed && !changeNote) {
+          throw new Error('Please add a note explaining why you are changing this task.');
+        }
+        Object.assign(cur, fields, { updated_at: nowIso() });
+        if (changeNote) {
+          cur.completion_notes = cur.completion_notes ? `${cur.completion_notes}\n[Changed] ${changeNote}` : `[Changed] ${changeNote}`;
+          db.task_logs.push({ id: db.nextIds.log++, task_id: cur.id, user_id: user.id, action: 'updated', note: changeNote, created_at: nowIso() });
+        }
         saveDB(db);
-        return { task: enrichTask(db, db.tasks[idx], true) };
+        return { task: enrichTask(db, cur, true) };
       }
       if (method === 'DELETE' && isAdmin) {
         db.tasks.splice(idx, 1);
@@ -887,7 +945,11 @@ window.API = (() => {
         return { ...a, task_title: tk ? tk.title : '', assignee_id: tk ? tk.assignee_id : null };
       });
       rep.attachments = allAtts;
-      rep.tasks = rep.tasks.map((t) => ({ ...t, proof_files: allAtts.filter((a) => a.task_id === t.id) }));
+      rep.tasks = rep.tasks.map((t) => ({
+        ...t,
+        proof_files: allAtts.filter((a) => a.task_id === t.id),
+        stop_notes: db.task_logs.filter((l) => l.task_id === t.id && (l.action === 'status_changed' || l.action === 'updated') && String(l.note || '').trim()).slice(-5).reverse(),
+      }));
       const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
       if (filterUid > 0) {
         rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
