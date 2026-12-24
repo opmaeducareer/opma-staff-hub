@@ -717,7 +717,7 @@
         const prevSessionId = cur?.id || null;
         const res = await API.post('/api/activity/switch', {
           activity_type: activityType,
-          note,
+          note: cur ? '' : note,
           stop_note: note,
           task_id: activityType === 'break' ? null : taskId,
         });
@@ -1519,21 +1519,21 @@
                 ${report.staff_breakdown.map((s) => `
                   <tr>
                     <td><div class="row"><span class="avatar sm" style="background:${esc(s.avatar_color)}">${initials(s.name)}</span><strong>${esc(s.name)}</strong></div></td>
-                    <td class="mono">${fmtDurMin(s.calling_minutes || 0)}<div class="soft" style="font-size:11px;">${s.call_count || 0} calls</div></td>
-                    <td class="mono">${fmtDurMin(s.email_minutes || 0)}<div class="soft" style="font-size:11px;">${s.email_count || 0} emails</div></td>
-                    <td class="mono">${fmtDurMin(s.other_minutes || 0)}</td>
-                    <td class="mono" style="${s.over_break_limit ? 'color:var(--rose);font-weight:700;' : ''}">${fmtDurMin(s.break_minutes || 0)}${s.over_break_limit ? '<div style="font-size:10px;">OVER LIMIT</div>' : ''}</td>
+                    <td class="mono">${fmtWorkDur(s.calling_seconds ?? (s.calling_minutes || 0) * 60)}<div class="soft" style="font-size:11px;">${s.call_count || 0} ${(s.call_count || 0) === 1 ? 'call' : 'calls'}</div></td>
+                    <td class="mono">${fmtWorkDur(s.email_seconds ?? (s.email_minutes || 0) * 60)}<div class="soft" style="font-size:11px;">${s.email_count || 0} ${(s.email_count || 0) === 1 ? 'email' : 'emails'}</div></td>
+                    <td class="mono">${fmtWorkDur(s.other_seconds ?? (s.other_minutes || 0) * 60)}</td>
+                    <td class="mono" style="${s.over_break_limit ? 'color:var(--rose);font-weight:700;' : ''}">${fmtWorkDur(s.break_seconds ?? (s.break_minutes || 0) * 60)}${s.over_break_limit ? '<div style="font-size:10px;">OVER LIMIT</div>' : ''}</td>
                     <td><strong style="color:var(--emerald)">${s.completed}/${s.assigned}</strong></td>
                     <td><strong style="color:${s.overdue ? 'var(--rose)' : 'inherit'}">${s.overdue}</strong></td>
                     <td class="mono">${fmtDurMin(s.actual_minutes)} / ${fmtDurMin(s.assigned_minutes)}</td>
                     <td>
-                      <div class="row" style="min-width:110px;">
+                      <div class="row" style="min-width:90px;">
                         <div class="progress emerald flex-1"><span style="width:${s.completion_rate}%"></span></div>
                         <span class="mono" style="font-size:12px;">${s.completion_rate}%</span>
                       </div>
                     </td>
                   </tr>
-                `).join('')}
+                `).join('') || `<tr><td colspan="9" class="empty-state">No activity or tasks logged for this view yet.</td></tr>`}
               </tbody>
             </table>
           </div>
