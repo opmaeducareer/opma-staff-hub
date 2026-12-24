@@ -8,6 +8,7 @@
     taskLayout: 'list', // 'list' | 'board'
     taskFilters: { search: '', status: '', priority: '', assignee_id: '', scope: '' },
     reportDate: todayStr(),
+    reportUserId: '',
     users: [],
     tasks: [],
     notifications: [],
@@ -820,7 +821,7 @@
                       ${t.ai_generated ? '<span class="badge badge-ai">AI</span> ' : ''}
                       ${esc(t.title)}
                     </strong>
-                    <span>${esc(t.category)}${t.recurring_rule !== 'none' ? ` · ↻ ${esc(t.recurring_rule)}` : ''}${t.subtask_total ? ` · Checklist ${t.subtask_done}/${t.subtask_total}` : ''}</span>
+                    <span>${esc(t.category)}${t.recurring_rule !== 'none' ? ` · ↻ ${esc(t.recurring_rule)}` : ''}${t.subtask_total ? ` · Checklist ${t.subtask_done}/${t.subtask_total}` : ''}${t.attachment_count ? ` · 📎 ${t.attachment_count}` : ''}</span>
                   </td>
                   ${isAdmin ? `<td><div class="row"><span class="avatar sm" style="background:${esc(t.assignee_color)}">${initials(t.assignee_name)}</span><span>${esc(t.assignee_name)}</span></div></td>` : ''}
                   <td>${prioBadge(t.priority)}</td>
@@ -1013,7 +1014,7 @@
           <div class="field"><label>Job Title</label><input id="u-title" value="${esc(existing?.job_title || 'Team Member')}" /></div>
         </div>
         <div class="form-grid-2">
-          <div class="field"><label>${existing ? 'New Password (leave blank to keep)' : 'Initial Password'}</label><input id="u-pass" type="password" placeholder="${existing ? '••••••••' : 'Minimum 6 characters'}" ${existing ? '' : 'required minlength="6"'} /></div>
+          <div class="field"><label>${existing ? 'New Password (leave blank to keep)' : 'Password (blank = name@2027)'}</label><input id="u-pass" type="password" placeholder="${existing ? '••••••••' : 'Leave blank for name@2027'}" /></div>
           <div class="field"><label>Account Status</label><select id="u-active"><option value="1" ${existing?.is_active !== false ? 'selected' : ''}>Active</option><option value="0" ${existing?.is_active === false ? 'selected' : ''}>Inactive</option></select></div>
         </div>
         <div class="modal-foot">
@@ -1049,29 +1050,46 @@
 
   // ============ DAILY REPORTS ============
   async function renderReportsView(container) {
+    const isAdmin = state.user.role === 'admin';
+    if (isAdmin && !state.users.length) await loadUsers();
+    const qUser = isAdmin && state.reportUserId ? `?user_id=${encodeURIComponent(state.reportUserId)}` : '';
     const [{ report }, { reports: history }] = await Promise.all([
-      API.get(`/api/reports/${state.reportDate}`),
+      API.get(`/api/reports/${state.reportDate}${qUser}`),
       API.get('/api/reports'),
     ]);
     const st = report.stats;
     const aiH = report.ai_highlights || {};
+    const empOpts = state.users.filter((u) => u.is_active).map((u) =>
+      `<option value="${u.id}" ${String(state.reportUserId) === String(u.id) ? 'selected' : ''}>${esc(u.name)} (${esc(u.department)})</option>`
+    ).join('');
+    const selectedEmp = state.users.find((u) => String(u.id) === String(state.reportUserId));
+    const reportHeading = selectedEmp ? `${selectedEmp.name} — Individual Employee Report` : 'All Employees — Combined Report';
 
     container.innerHTML = `
       <div class="stack-lg">
         <div class="filter-bar no-print">
           <div class="row">
-            <label style="font-size:12px;font-weight:700;color:var(--text-muted);">Report Date:</label>
+            <label style="font-size:12px;font-weight:700;color:var(--text-muted);">Date:</label>
             <input type="date" id="rep-date" value="${esc(state.reportDate)}" style="width:auto;" />
           </div>
-          <button class="btn btn-primary btn-sm" id="rep-gen-btn">↻ Refresh / Generate Report</button>
+          ${isAdmin ? `
+            <div class="row">
+              <label style="font-size:12px;font-weight:700;color:var(--text-muted);">Report For:</label>
+              <select id="rep-user" style="min-width:190px;">
+                <option value="">All Employees (Combined)</option>
+                ${empOpts}
+              </select>
+            </div>
+          ` : ''}
+          <button class="btn btn-primary btn-sm" id="rep-gen-btn">↻ Fetch / Refresh Report</button>
           <button class="btn btn-sm" id="rep-csv-btn">⬇ Export CSV</button>
           <button class="btn btn-sm" id="rep-print-btn">🖨 Print / Save PDF</button>
-          <span class="soft" style="margin-left:auto;font-size:12px;">Generated: ${fmtDateTime(report.created_at)} (${esc(report.generated_by)})</span>
+          <span class="soft" style="margin-left:auto;font-size:12px;">After-shift auto report · ${esc(report.report_date)}</span>
         </div>
 
         <div class="report-summary-box">
           <div class="between" style="margin-bottom:6px;">
-            <strong style="font-size:15px;">📊 AI Executive Daily Summary — ${esc(report.report_date)}</strong>
+            <strong style="font-size:15px;">📊 ${esc(reportHeading)} — ${esc(report.report_date)}</strong>
             <span class="badge badge-ai">AI: ${esc((aiH.ai_source || 'local').toUpperCase())}</span>
           </div>
           <p style="margin:0;font-size:14px;">${esc(report.summary_text)}</p>
@@ -1148,6 +1166,22 @@
           </div>
         </div>
 
+        <div class="card">
+          <div class="card-head"><h3>Uploaded Work Files, Documents, Images &amp; PDFs (${(report.attachments || []).length})</h3></div>
+          ${(report.attachments || []).length ? `
+            <div class="attach-grid">
+              ${(report.attachments || []).map((a) => `
+                <div class="attach-card">
+                  ${/^image\//i.test(a.mime_type) && a.id ? `<img class="attach-thumb" src="${a.data_url || `/api/attachments/${a.id}/download?inline=1`}" alt="${esc(a.original_name)}" />` : `<div class="muted" style="font-size:20px;">📄</div>`}
+                  <div class="attach-name">${esc(a.original_name)}</div>
+                  <div class="soft" style="font-size:11px;">${esc(a.uploader_name || 'Staff')} · ${Math.max(1, Math.round((a.size_bytes || 0) / 1024))} KB · ${esc(a.task_title || '')}</div>
+                  <a class="btn btn-xs btn-soft" href="${a.data_url || `/api/attachments/${a.id}/download`}" download="${esc(a.original_name)}" style="text-decoration:none;">⬇ Open / Download</a>
+                </div>
+              `).join('')}
+            </div>
+          ` : `<div class="muted" style="font-size:13px;">No files uploaded for this report view yet.</div>`}
+        </div>
+
         <div class="card no-print">
           <div class="card-head"><h3>Saved Report History</h3></div>
           <div class="row-wrap">
@@ -1162,6 +1196,8 @@
     `;
 
     document.getElementById('rep-date').onchange = (e) => { state.reportDate = e.target.value; renderView(true); };
+    const repUserEl = document.getElementById('rep-user');
+    if (repUserEl) repUserEl.onchange = (e) => { state.reportUserId = e.target.value; renderView(true); };
     document.getElementById('rep-gen-btn').onclick = async () => {
       try {
         await API.post('/api/reports/generate', { date: state.reportDate });
@@ -1611,10 +1647,40 @@
           </div>
 
           <div>
+            <div class="between" style="margin-bottom:6px;">
+              <strong style="font-size:13.5px;">📎 Work Files / Documents / Images / PDFs (${(t.attachments || []).length})</strong>
+              <label class="btn btn-soft btn-xs" style="cursor:pointer;">
+                + Upload File
+                <input type="file" id="td-file-input" multiple style="display:none;" />
+              </label>
+            </div>
+            <div class="attach-grid" id="td-attachments">
+              ${(t.attachments || []).map((a) => {
+                const dlUrl = a.data_url || `/api/attachments/${a.id}/download`;
+                const isImg = /^image\//i.test(a.mime_type || '');
+                return `
+                  <div class="attach-card">
+                    ${isImg ? `<img class="attach-thumb" src="${a.data_url || `${dlUrl}?inline=1`}" alt="${esc(a.original_name)}" />` : `<div style="font-size:22px;">📄</div>`}
+                    <div class="attach-name">${esc(a.original_name)}</div>
+                    <div class="soft" style="font-size:10.5px;">${esc(a.uploader_name || '')} · ${Math.max(1, Math.round((a.size_bytes || 0) / 1024))} KB</div>
+                    <div class="row" style="gap:5px;margin-top:auto;">
+                      <a class="btn btn-xs btn-soft flex-1" href="${dlUrl}" download="${esc(a.original_name)}" style="text-decoration:none;">⬇ Save</a>
+                      ${(isAdmin || a.uploaded_by === state.user.id) ? `<button class="btn btn-xs btn-danger" data-del-att="${a.id}">✕</button>` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('') || `<div class="muted" style="font-size:12.5px;">No files uploaded yet. Upload PDF, images, Word, Excel, or any file.</div>`}
+            </div>
+          </div>
+
+          <div>
             <strong style="display:block;font-size:13.5px;margin-bottom:8px;">Progress Updates &amp; Activity Log</strong>
-            <form id="td-comment-form" class="row" style="margin-bottom:10px;">
-              <input id="td-comment-input" placeholder="Post a quick update or note..." />
-              <button type="submit" class="btn btn-soft btn-sm">Post</button>
+            <form id="td-comment-form" class="stack-sm" style="margin-bottom:10px;">
+              <div class="row">
+                <input id="td-comment-input" placeholder="${isAdmin ? 'Post a note (tick Silent below to keep private from employee)...' : 'Post a quick update or note...'}" />
+                <button type="submit" class="btn btn-soft btn-sm">Post</button>
+              </div>
+              ${isAdmin ? `<label class="row muted" style="font-size:12px;cursor:pointer;gap:6px;"><input type="checkbox" id="td-silent-note" style="width:auto;" checked /> 👁 Silent admin note (do NOT notify employee)</label>` : ''}
             </form>
             <div class="timeline" style="max-height:190px;overflow-y:auto;">
               ${(t.logs || []).map((l) => `
@@ -1680,12 +1746,51 @@
         await API.post(`/api/tasks/${t.id}/subtasks`, { title });
         await openTaskDetail(t.id);
       };
+      const fileInput = document.getElementById('td-file-input');
+      if (fileInput) {
+        fileInput.onchange = async () => {
+          const files = Array.from(fileInput.files || []);
+          for (const f of files) {
+            try {
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(f);
+              });
+              await API.post(`/api/tasks/${t.id}/attachments`, {
+                name: f.name,
+                mime_type: f.type || 'application/octet-stream',
+                size_bytes: f.size,
+                data_base64: dataUrl,
+              });
+              toast(`Uploaded ${f.name}`, 'success');
+            } catch (err) {
+              toast(`Upload failed (${f.name}): ${err.message}`, 'error');
+            }
+          }
+          await openTaskDetail(t.id);
+          renderView(false);
+        };
+      }
+      modalBox.querySelectorAll('[data-del-att]').forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm('Remove this uploaded file?')) return;
+          await API.del(`/api/attachments/${b.getAttribute('data-del-att')}`);
+          toast('File removed.', 'success');
+          await openTaskDetail(t.id);
+          renderView(false);
+        };
+      });
+
       document.getElementById('td-comment-form').onsubmit = async (e) => {
         e.preventDefault();
         const note = document.getElementById('td-comment-input').value.trim();
         if (!note) return;
-        await API.post(`/api/tasks/${t.id}/comments`, { note });
-        toast('Update posted & notified!', 'success');
+        const silentEl = document.getElementById('td-silent-note');
+        const silent = Boolean(silentEl && silentEl.checked);
+        await API.post(`/api/tasks/${t.id}/comments`, { note, silent });
+        toast(silent ? 'Silent note saved (employee not notified).' : 'Update posted & notified!', 'success');
         await openTaskDetail(t.id);
       };
 
