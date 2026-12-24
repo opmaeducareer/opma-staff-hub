@@ -95,13 +95,217 @@ window.API = (() => {
       if (raw) return JSON.parse(raw);
     } catch { /* ignore */ }
     const s = freshState();
-    saveDB(s);
+    saveDB(s, false);
     return s;
   }
 
+  const DEFAULT_FB_URL = 'https://opma-staff-hub-default-rtdb.asia-southeast1.firebasedatabase.app';
+  const FB_ROOT = 'opma_staff_hub_live';
+  const FB_SYNC_STATUS = { ok: false, lastSyncAt: null, error: null };
+  let lastSeenMetaTs = 0;
+  let liveSyncTimer = null;
+  let liveSyncCb = null;
+  let liveSyncBusy = false;
+
+  function getFbUrl() {
+    const cfg = loadGhCfg();
+    const raw = (cfg.firebase_database_url || DEFAULT_FB_URL || '').trim().replace(/\/+$/, '');
+    return /^https?:\/\//i.test(raw) ? raw : '';
+  }
+
+  function genId() {
+    return Number(`${String(Date.now()).slice(-7)}${String(Math.floor(Math.random() * 900) + 100)}`);
+  }
+
+  function objToArr(obj) {
+    if (!obj || typeof obj !== 'object') return [];
+    if (Array.isArray(obj)) return obj.filter(Boolean);
+    return Object.values(obj).filter(Boolean);
+  }
+
+  function arrToObj(arr, prefix = 'id_', keyFn = (x) => x.id) {
+    const out = {};
+    for (const item of arr || []) {
+      if (!item) continue;
+      const k = keyFn(item);
+      if (k !== undefined && k !== null) out[`${prefix}${k}`] = item;
+    }
+    return out;
+  }
+
+  async function fbReq(relPath, method = 'GET', body = null, timeoutMs = 6000) {
+    const base = getFbUrl();
+    if (!base) return { ok: false, status: 0, data: null, error: 'No Firebase URL' };
+    try {
+      const resp = await fetch(`${base}/${FB_ROOT}${relPath}.json`, {
+        method,
+        headers: body !== null ? { 'Content-Type': 'application/json' } : undefined,
+        body: body !== null ? JSON.stringify(body) : undefined,
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+      });
+      const text = await resp.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+      if (!resp.ok) {
+        const msg = (data && data.error) || `HTTP ${resp.status}`;
+        FB_SYNC_STATUS.ok = false;
+        FB_SYNC_STATUS.error = msg;
+        return { ok: false, status: resp.status, data, error: msg };
+      }
+      FB_SYNC_STATUS.ok = true;
+      FB_SYNC_STATUS.error = null;
+      FB_SYNC_STATUS.lastSyncAt = new Date().toISOString();
+      return { ok: true, status: resp.status, data, error: null };
+    } catch (err) {
+      FB_SYNC_STATUS.ok = false;
+      FB_SYNC_STATUS.error = err.message || 'Network error';
+      return { ok: false, status: 0, data: null, error: FB_SYNC_STATUS.error };
+    }
+  }
+
+  async function fbWritePatch(patchMap) {
+    if (!getFbUrl()) return;
+    const nowTs = Date.now();
+    lastSeenMetaTs = nowTs;
+    const payload = { ...patchMap, meta: { updated_at: nowTs, updated_by: Number(localStorage.getItem(SESSION_KEY) || 0) } };
+    const res = await fbReq('', 'PATCH', payload, 8000);
+    if (!res.ok) console.warn('[OPMA Firebase sync write failed]', res.error);
+  }
+
+  function fbSaveCollectionDiff(prevDb, nextDb, extra = {}) {
+    if (!getFbUrl()) return;
+    const patch = {};
+    const cols = [
+      ['users', 'id_', (x) => x.id],
+      ['tasks', 'id_', (x) => x.id],
+      ['subtasks', 'id_', (x) => x.id],
+      ['activity_sessions', 'id_', (x) => x.id],
+      ['task_logs', 'id_', (x) => x.id],
+      ['notifications', 'id_', (x) => x.id],
+      ['attachments', 'id_', (x) => x.id],
+      ['daily_reports', 'd_', (x) => x.report_date],
+    ];
+    for (const [col, prefix, keyFn] of cols) {
+      const prevMap = arrToObj(prevDb[col], prefix, keyFn);
+      const nextMap = arrToObj(nextDb[col], prefix, keyFn);
+      for (const [k, v] of Object.entries(nextMap)) {
+        if (JSON.stringify(prevMap[k]) !== JSON.stringify(v)) {
+          patch[`${col}/${k}`] = v;
+        }
+      }
+      for (const k of Object.keys(prevMap)) {
+        if (!(k in nextMap)) {
+          patch[`${col}/${k}`] = null;
+        }
+      }
+    }
+    Object.assign(patch, extra);
+    if (Object.keys(patch).length > 0) {
+      fbWritePatch(patch).catch(() => {});
+    }
+  }
+
+  async function pullFromFirebase(force = false) {
+    if (!getFbUrl() || liveSyncBusy) return { changed: false, newNotifs: [] };
+    liveSyncBusy = true;
+    try {
+      const metaRes = await fbReq('/meta', 'GET', null, 4500);
+      if (!metaRes.ok) return { changed: false, newNotifs: [] };
+      const remoteMetaTs = Number(metaRes.data?.updated_at || 0);
+      if (!force && remoteMetaTs && remoteMetaTs === lastSeenMetaTs) {
+        return { changed: false, newNotifs: [] };
+      }
+
+      const rootRes = await fbReq('', 'GET', null, 7000);
+      if (!rootRes.ok) return { changed: false, newNotifs: [] };
+      const remote = rootRes.data;
+      const localDb = loadDB();
+
+      // Seed Firebase if completely empty (first device to connect!)
+      if (!remote || (!remote.users && !remote.tasks && !remote.meta)) {
+        const seedPatch = {
+          users: arrToObj(localDb.users, 'id_', (x) => x.id),
+          tasks: arrToObj(localDb.tasks, 'id_', (x) => x.id),
+          subtasks: arrToObj(localDb.subtasks, 'id_', (x) => x.id),
+          activity_sessions: arrToObj(localDb.activity_sessions, 'id_', (x) => x.id),
+          task_logs: arrToObj(localDb.task_logs, 'id_', (x) => x.id),
+          notifications: arrToObj(localDb.notifications, 'id_', (x) => x.id),
+          attachments: arrToObj(localDb.attachments, 'id_', (x) => x.id),
+          daily_reports: arrToObj(localDb.daily_reports, 'd_', (x) => x.report_date),
+        };
+        await fbWritePatch(seedPatch);
+        return { changed: false, newNotifs: [] };
+      }
+
+      const myUid = Number(localStorage.getItem(SESSION_KEY) || 0);
+      const knownNotifIds = new Set((localDb.notifications || []).map((n) => n.id));
+      const merged = {
+        ...localDb,
+        users: objToArr(remote.users).length ? objToArr(remote.users).sort((a, b) => a.id - b.id) : localDb.users,
+        tasks: objToArr(remote.tasks).sort((a, b) => b.id - a.id),
+        subtasks: objToArr(remote.subtasks),
+        activity_sessions: objToArr(remote.activity_sessions).sort((a, b) => Date.parse(b.started_at || 0) - Date.parse(a.started_at || 0)),
+        task_logs: objToArr(remote.task_logs).sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)),
+        notifications: objToArr(remote.notifications).sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)),
+        attachments: objToArr(remote.attachments).sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)),
+        daily_reports: objToArr(remote.daily_reports).sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || ''))),
+      };
+
+      // Keep default employee roster intact even if remote users had partial records
+      if (merged.users.length === 0) {
+        merged.users = DEFAULT_EMPLOYEES.map((u) => ({ ...u, created_at: nowIso() }));
+      }
+
+      const newNotifs = myUid
+        ? merged.notifications.filter((n) => n.user_id === myUid && !n.is_read && !knownNotifIds.has(n.id))
+        : [];
+
+      const changed = JSON.stringify(localDb.tasks) !== JSON.stringify(merged.tasks) ||
+        JSON.stringify(localDb.notifications) !== JSON.stringify(merged.notifications) ||
+        JSON.stringify(localDb.activity_sessions) !== JSON.stringify(merged.activity_sessions) ||
+        JSON.stringify(localDb.users) !== JSON.stringify(merged.users) ||
+        JSON.stringify(localDb.attachments) !== JSON.stringify(merged.attachments) ||
+        JSON.stringify(localDb.task_logs) !== JSON.stringify(merged.task_logs);
+
+      localStorage.setItem(STORE_KEY, JSON.stringify(merged));
+      lastSeenMetaTs = remoteMetaTs || Date.now();
+      return { changed, newNotifs };
+    } finally {
+      liveSyncBusy = false;
+    }
+  }
+
+  function startLiveSync(onChange) {
+    liveSyncCb = onChange;
+    if (liveSyncTimer) clearInterval(liveSyncTimer);
+    pullFromFirebase(true).then((r) => {
+      if (liveSyncCb && (r.changed || (r.newNotifs && r.newNotifs.length))) liveSyncCb(r);
+    }).catch(() => {});
+    liveSyncTimer = setInterval(async () => {
+      const r = await pullFromFirebase(false);
+      if (liveSyncCb && (r.changed || (r.newNotifs && r.newNotifs.length))) liveSyncCb(r);
+    }, 4000);
+  }
+
+  function stopLiveSync() {
+    if (liveSyncTimer) { clearInterval(liveSyncTimer); liveSyncTimer = null; }
+  }
+
   let syncTimeout = null;
-  function saveDB(db, triggerSync = true) {
+  function saveDB(db, triggerSync = true, prevSnapshot = null) {
+    let prev = prevSnapshot;
+    if (triggerSync && getFbUrl() && !prev) {
+      try {
+        const rawPrev = localStorage.getItem(STORE_KEY);
+        prev = rawPrev ? JSON.parse(rawPrev) : freshState();
+      } catch {
+        prev = freshState();
+      }
+    }
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
+    if (triggerSync && getFbUrl()) {
+      fbSaveCollectionDiff(prev, db);
+    }
     if (triggerSync) {
       const cfg = loadGhCfg();
       if (cfg.enabled && cfg.token && cfg.owner && cfg.repo) {
@@ -168,7 +372,7 @@ window.API = (() => {
 
   function addNotif(db, userId, taskId, type, title, message) {
     db.notifications.unshift({
-      id: db.nextIds.notif++,
+      id: genId(),
       user_id: Number(userId),
       task_id: taskId ? Number(taskId) : null,
       type,
@@ -180,9 +384,15 @@ window.API = (() => {
     if (db.notifications.length > 100) db.notifications.length = 100;
   }
 
+  function notifyAdmins(db, taskId, type, title, message) {
+    db.users.filter((u) => u.is_active && u.role === 'admin').forEach((adm) => {
+      addNotif(db, adm.id, taskId, type, title, message);
+    });
+  }
+
   function addAutoLog(db, job_name, status, summary) {
     db.automation_runs.unshift({
-      id: db.nextIds.auto++,
+      id: genId(),
       job_name,
       status,
       summary,
@@ -465,9 +675,11 @@ window.API = (() => {
     }
 
     if (method === 'POST' && p === '/api/auth/login') {
+      await pullFromFirebase(true);
+      const latestDb = loadDB();
       const email = String(body.email || '').trim().toLowerCase();
       const pw = String(body.password || '');
-      const u = db.users.find((x) => x.email.toLowerCase() === email && x.is_active);
+      const u = latestDb.users.find((x) => x.email.toLowerCase() === email && x.is_active);
       const hashed = await sha256Hex(HASH_SALT + pw);
       if (!u || (u.pwHash ? u.pwHash !== hashed : u.pw !== pw)) throw new Error('Invalid email or password');
       localStorage.setItem(SESSION_KEY, String(u.id));
@@ -500,15 +712,19 @@ window.API = (() => {
     const isAdmin = user.role === 'admin';
 
     if (method === 'GET' && p === '/api/auth/me') {
-      const active = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at) || null;
-      const sum = getActivitySummary(db, todayStr(), user.id);
+      await pullFromFirebase(true);
+      const freshDb = loadDB();
+      const freshUser = currentUser(freshDb) || user;
+      const active = freshDb.activity_sessions.find((s) => s.user_id === freshUser.id && !s.ended_at) || null;
+      const sum = getActivitySummary(freshDb, todayStr(), freshUser.id);
       return {
-        user: sanitizeUser(user),
-        company_name: db.settings.company_name,
-        unread_notifications: db.notifications.filter((n) => n.user_id === user.id && !n.is_read).length,
+        user: sanitizeUser(freshUser),
+        company_name: freshDb.settings.company_name,
+        unread_notifications: freshDb.notifications.filter((n) => n.user_id === freshUser.id && !n.is_read).length,
         active_activity: active,
         today_user: sum.users[0] || null,
-        automation: { enabled: db.settings.automation_enabled === 'true', last_run_at: nowIso() },
+        firebase_sync: { ...FB_SYNC_STATUS, url: getFbUrl() },
+        automation: { enabled: freshDb.settings.automation_enabled === 'true', last_run_at: nowIso() },
       };
     }
 
@@ -544,7 +760,7 @@ window.API = (() => {
             oldTask.status = 'paused';
             oldTask.updated_at = ts;
             oldTask.completion_notes = oldTask.completion_notes ? `${oldTask.completion_notes}\n[Stopped] ${stopNote}` : `[Stopped] ${stopNote}`;
-            db.task_logs.push({ id: db.nextIds.log++, task_id: oldTask.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note: stopNote, created_at: ts });
+            db.task_logs.push({ id: genId(), task_id: oldTask.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note: stopNote, created_at: ts });
           }
         }
       }
@@ -558,7 +774,7 @@ window.API = (() => {
           linked.updated_at = ts;
         }
         active = {
-          id: db.nextIds.activity++,
+          id: genId(),
           user_id: user.id,
           activity_type: type,
           task_id: linked ? linked.id : null,
@@ -588,7 +804,7 @@ window.API = (() => {
         open.note = open.note ? `${open.note} | ${tag}` : tag;
       } else {
         open = {
-          id: db.nextIds.activity++,
+          id: genId(),
           user_id: user.id,
           activity_type: 'other',
           task_id: null,
@@ -609,7 +825,7 @@ window.API = (() => {
           t.status = 'paused';
           t.updated_at = ts;
           t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
-          db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', new_value: 'paused', note, created_at: ts });
+          db.task_logs.push({ id: genId(), task_id: t.id, user_id: user.id, action: 'status_changed', new_value: 'paused', note, created_at: ts });
         }
       });
       saveDB(db);
@@ -629,7 +845,7 @@ window.API = (() => {
       } else {
         const ts = nowIso();
         session = {
-          id: db.nextIds.activity++,
+          id: genId(),
           user_id: user.id,
           activity_type: kind,
           note: String(body.note || `Logged ${amount} ${kind === 'email' ? 'email(s)' : 'call(s)'}`),
@@ -708,7 +924,7 @@ window.API = (() => {
     if (method === 'POST' && p === '/api/users' && isAdmin) {
       const colors = ['#4f46e5', '#0d9488', '#2563eb', '#db2777', '#d97706', '#7c3aed'];
       const emp = {
-        id: db.nextIds.user++,
+        id: genId(),
         name: String(body.name || '').trim(),
         email: String(body.email || '').trim().toLowerCase(),
         pwHash: await sha256Hex(HASH_SALT + String(body.password || `${String(body.name || 'user').trim().split(/\s+/)[0].toLowerCase()}@2027`)),
@@ -778,7 +994,7 @@ window.API = (() => {
       const parsed = p.includes('ai/quick-create') ? parseNaturalTask(db, body.text) : body;
       const ts = nowIso();
       const task = {
-        id: db.nextIds.task++,
+        id: genId(),
         title: String(parsed.title || '').trim(),
         description: String(parsed.description || ''),
         assignee_id: parsed.assignee_id ? Number(parsed.assignee_id) : null,
@@ -800,9 +1016,9 @@ window.API = (() => {
       };
       db.tasks.unshift(task);
       (parsed.subtasks || []).forEach((title, i) => {
-        db.subtasks.push({ id: db.nextIds.subtask++, task_id: task.id, title, is_done: false, sort_order: i });
+        db.subtasks.push({ id: genId(), task_id: task.id, title, is_done: false, sort_order: i });
       });
-      db.task_logs.push({ id: db.nextIds.log++, task_id: task.id, user_id: user.id, action: 'created', note: 'Task assigned', created_at: ts });
+      db.task_logs.push({ id: genId(), task_id: task.id, user_id: user.id, action: 'created', note: 'Task assigned', created_at: ts });
       if (task.assignee_id) addNotif(db, task.assignee_id, task.id, 'assigned', `New Task: ${task.title}`, `${task.priority.toUpperCase()} • ${task.assigned_minutes}m`);
       saveDB(db);
       return { task: enrichTask(db, task, true), parsed };
@@ -849,7 +1065,7 @@ window.API = (() => {
         prev.status = 'paused';
         prev.updated_at = ts;
         prev.completion_notes = prev.completion_notes ? `${prev.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
-        db.task_logs.push({ id: db.nextIds.log++, task_id: prev.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note, created_at: ts });
+        db.task_logs.push({ id: genId(), task_id: prev.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note, created_at: ts });
       }
       if (ns === 'started' || ns === 'in_process') {
         if (!t.started_at) t.started_at = ts;
@@ -875,7 +1091,14 @@ window.API = (() => {
       }
       t.status = ns;
       t.updated_at = ts;
-      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', old_value: oldStatus, new_value: ns, note: note || `Marked ${ns.replace('_', ' ')}`, created_at: ts });
+      db.task_logs.push({ id: genId(), task_id: t.id, user_id: user.id, action: 'status_changed', old_value: oldStatus, new_value: ns, note: note || `Marked ${ns.replace('_', ' ')}`, created_at: ts });
+      if (oldStatus !== ns) {
+        if (!isAdmin) {
+          notifyAdmins(db, t.id, 'status', `${ns.toUpperCase()}: ${t.title}`, `${user.name} marked this task as ${ns.replace('_', ' ')}${note ? ` — ${note.slice(0, 100)}` : ''}`);
+        } else if (t.assignee_id && t.assignee_id !== user.id) {
+          addNotif(db, t.assignee_id, t.id, 'status', `Status Updated: ${t.title}`, `${user.name} changed status to ${ns.replace('_', ' ')}.`);
+        }
+      }
       saveDB(db);
       return { task: enrichTask(db, t, true), paused_previous: otherRunning.map((x) => x.id) };
     }
@@ -898,7 +1121,7 @@ window.API = (() => {
         Object.assign(cur, fields, { updated_at: nowIso() });
         if (changeNote) {
           cur.completion_notes = cur.completion_notes ? `${cur.completion_notes}\n[Changed] ${changeNote}` : `[Changed] ${changeNote}`;
-          db.task_logs.push({ id: db.nextIds.log++, task_id: cur.id, user_id: user.id, action: 'updated', note: changeNote, created_at: nowIso() });
+          db.task_logs.push({ id: genId(), task_id: cur.id, user_id: user.id, action: 'updated', note: changeNote, created_at: nowIso() });
         }
         saveDB(db);
         return { task: enrichTask(db, cur, true) };
@@ -912,7 +1135,7 @@ window.API = (() => {
 
     const subAdd = p.match(/^\/api\/tasks\/(\d+)\/subtasks$/);
     if (method === 'POST' && subAdd) {
-      const sub = { id: db.nextIds.subtask++, task_id: Number(subAdd[1]), title: String(body.title || ''), is_done: false, sort_order: db.subtasks.length };
+      const sub = { id: genId(), task_id: Number(subAdd[1]), title: String(body.title || ''), is_done: false, sort_order: db.subtasks.length };
       db.subtasks.push(sub);
       saveDB(db);
       return { subtask: sub };
@@ -930,7 +1153,18 @@ window.API = (() => {
 
     const cm = p.match(/^\/api\/tasks\/(\d+)\/comments$/);
     if (method === 'POST' && cm) {
-      db.task_logs.push({ id: db.nextIds.log++, task_id: Number(cm[1]), user_id: user.id, action: body.silent ? 'admin_note' : 'comment', note: String(body.note || ''), created_at: nowIso() });
+      const taskId = Number(cm[1]);
+      const note = String(body.note || '').trim();
+      const silent = Boolean(body.silent && isAdmin);
+      db.task_logs.push({ id: genId(), task_id: taskId, user_id: user.id, action: silent ? 'admin_note' : 'comment', note, created_at: nowIso() });
+      const tk = db.tasks.find((t) => t.id === taskId);
+      if (tk && !silent && note) {
+        if (isAdmin && tk.assignee_id && tk.assignee_id !== user.id) {
+          addNotif(db, tk.assignee_id, taskId, 'status', `Comment on: ${tk.title}`, `${user.name}: ${note.slice(0, 120)}`);
+        } else if (!isAdmin) {
+          notifyAdmins(db, taskId, 'status', `Update from ${user.name}: ${tk.title}`, note.slice(0, 140));
+        }
+      }
       saveDB(db);
       return { ok: true };
     }
@@ -941,7 +1175,7 @@ window.API = (() => {
       const sz = Number(body.size_bytes || 0);
       if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
       const att = {
-        id: db.nextIds.attachment++,
+        id: genId(),
         task_id: null,
         activity_session_id: body.activity_session_id ? Number(body.activity_session_id) : null,
         uploaded_by: user.id,
@@ -965,7 +1199,7 @@ window.API = (() => {
       const sz = Number(body.size_bytes || 0);
       if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
       const att = {
-        id: db.nextIds.attachment++,
+        id: genId(),
         task_id: Number(attAdd[1]),
         uploaded_by: user.id,
         uploader_name: user.name,
@@ -976,7 +1210,11 @@ window.API = (() => {
         created_at: nowIso(),
       };
       db.attachments.unshift(att);
-      db.task_logs.push({ id: db.nextIds.log++, task_id: att.task_id, user_id: user.id, action: 'attachment', note: `Uploaded file: ${att.original_name}`, created_at: nowIso() });
+      db.task_logs.push({ id: genId(), task_id: att.task_id, user_id: user.id, action: 'attachment', note: `Uploaded file: ${att.original_name}`, created_at: nowIso() });
+      if (!isAdmin) {
+        const tk = db.tasks.find((t) => t.id === att.task_id);
+        notifyAdmins(db, att.task_id, 'status', `File Uploaded: ${tk ? tk.title : 'Task'}`, `${user.name} uploaded ${att.original_name}.`);
+      }
       saveDB(db);
       return { attachment: att };
     }
@@ -1167,5 +1405,9 @@ window.API = (() => {
     post: (p, body) => request(p, { method: 'POST', body }),
     patch: (p, body) => request(p, { method: 'PATCH', body }),
     del: (p) => request(p, { method: 'DELETE' }),
+    startLiveSync,
+    stopLiveSync,
+    pullNow: () => pullFromFirebase(true),
+    getFirebaseSyncStatus: () => ({ ...FB_SYNC_STATUS, url: getFbUrl() }),
   };
 })();
