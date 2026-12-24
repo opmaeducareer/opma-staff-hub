@@ -340,7 +340,13 @@ window.API = (() => {
       completion_rate: tasks.length ? Math.round((completed / tasks.length) * 100) : 0,
     };
 
-    const staff_breakdown = db.users.filter((u) => u.is_active && (u.role === 'staff' || tasks.some((t) => t.assignee_id === u.id))).map((u) => {
+    const staff_breakdown = db.users.filter((u) => {
+      if (!u.is_active) return false;
+      if (u.role === 'staff') return true;
+      if (tasks.some((t) => t.assignee_id === u.id)) return true;
+      const a = actMap.get(u.id);
+      return Boolean(a && (a.total_seconds > 0 || a.call_count > 0 || a.email_count > 0));
+    }).map((u) => {
       const mine = tasks.filter((t) => t.assignee_id === u.id);
       const done = mine.filter((t) => t.status === 'completed').length;
       const a = actMap.get(u.id);
@@ -357,6 +363,10 @@ window.API = (() => {
         assigned_minutes: mine.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
         actual_minutes: Math.round(mine.reduce((s, t) => s + t.effective_seconds, 0) / 60),
         completion_rate: mine.length ? Math.round((done / mine.length) * 100) : 0,
+        calling_seconds: a ? a.calling_seconds : 0,
+        email_seconds: a ? a.email_seconds : 0,
+        other_seconds: a ? a.other_seconds : 0,
+        break_seconds: a ? a.break_seconds : 0,
         calling_minutes: a ? Math.round(a.calling_seconds / 60) : 0,
         email_minutes: a ? Math.round(a.email_seconds / 60) : 0,
         other_minutes: a ? Math.round(a.other_seconds / 60) : 0,
@@ -367,9 +377,10 @@ window.API = (() => {
       };
     });
 
+    const actNoteCount = act.sessions.filter((s) => String(s.note || '').trim()).length;
     const summary_text = tasks.length
-      ? `Daily Summary for ${reportDate}: ${stats.completed}/${stats.total} tasks completed (${stats.completion_rate}%), ${stats.overdue} overdue. Team logged ${act.team_totals.call_count} call(s) and ${act.team_totals.email_count} email(s).`
-      : `Daily Summary for ${reportDate}: Team logged ${act.team_totals.call_count} call(s) and ${act.team_totals.email_count} email(s). No tasks assigned yet.`;
+      ? `Daily Summary for ${reportDate}: ${stats.completed}/${stats.total} tasks completed (${stats.completion_rate}%), ${stats.overdue} overdue. Team logged ${act.team_totals.call_count} call(s), ${act.team_totals.email_count} email(s), and ${act.sessions.length} activity session(s) (${actNoteCount} with notes).`
+      : `Daily Summary for ${reportDate}: Team logged ${Math.round(act.team_totals.calling_seconds / 60)}m calling (${act.team_totals.call_count} calls), ${Math.round(act.team_totals.email_seconds / 60)}m email (${act.team_totals.email_count} emails), ${Math.round(act.team_totals.other_seconds / 60)}m other, ${Math.round(act.team_totals.break_seconds / 60)}m break · ${act.sessions.length} session(s) (${actNoteCount} with notes).`;
 
     const rep = {
       report_date: reportDate,
@@ -1041,13 +1052,45 @@ window.API = (() => {
       const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
       if (filterUid > 0) {
         rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
+        if (rep.staff_breakdown.length === 0) {
+          const fu = db.users.find((u) => u.id === filterUid);
+          const fAct = getActivitySummary(db, rm[1], filterUid).users[0];
+          if (fu) {
+            rep.staff_breakdown = [{
+              user_id: fu.id,
+              name: fu.name,
+              email: fu.email,
+              department: fu.department,
+              avatar_color: fu.avatar_color,
+              assigned: 0,
+              completed: 0,
+              in_process: 0,
+              overdue: 0,
+              assigned_minutes: 0,
+              actual_minutes: 0,
+              completion_rate: 0,
+              calling_seconds: fAct ? fAct.calling_seconds : 0,
+              email_seconds: fAct ? fAct.email_seconds : 0,
+              other_seconds: fAct ? fAct.other_seconds : 0,
+              break_seconds: fAct ? fAct.break_seconds : 0,
+              calling_minutes: fAct ? Math.round(fAct.calling_seconds / 60) : 0,
+              email_minutes: fAct ? Math.round(fAct.email_seconds / 60) : 0,
+              other_minutes: fAct ? Math.round(fAct.other_seconds / 60) : 0,
+              break_minutes: fAct ? Math.round(fAct.break_seconds / 60) : 0,
+              call_count: fAct ? fAct.call_count : 0,
+              email_count: fAct ? fAct.email_count : 0,
+              over_break_limit: fAct ? fAct.over_break_limit : false,
+            }];
+          }
+        }
         rep.tasks = rep.tasks.filter((t) => t.assignee_id === filterUid);
         rep.activity_sessions = daySessions.filter((s) => s.user_id === filterUid);
         rep.attachments = dayAtts.filter((a) => a.uploaded_by === filterUid || a.assignee_id === filterUid);
         const sb = rep.staff_breakdown[0];
         if (sb) {
+          const noteCount = rep.activity_sessions.filter((s) => String(s.note || '').trim()).length;
           rep.stats = { ...rep.stats, total: sb.assigned, completed: sb.completed, in_process: sb.in_process, overdue: sb.overdue, assigned_minutes: sb.assigned_minutes, actual_minutes: sb.actual_minutes, completion_rate: sb.completion_rate };
-          rep.summary_text = `${sb.name} (${rm[1]}): ${sb.completed}/${sb.assigned} tasks completed (${sb.completion_rate}%), ${sb.overdue} overdue. Activity — Calling: ${sb.calling_minutes || 0}m (${sb.call_count || 0} calls), Email: ${sb.email_minutes || 0}m (${sb.email_count || 0} emails), Other: ${sb.other_minutes || 0}m, Break: ${sb.break_minutes || 0}m.`;
+          rep.summary_text = `${sb.name} (${rm[1]}): ${sb.completed}/${sb.assigned} tasks completed (${sb.completion_rate}%), ${sb.overdue} overdue. Activity — Calling: ${sb.calling_minutes || 0}m (${sb.call_count || 0} calls), Email: ${sb.email_minutes || 0}m (${sb.email_count || 0} emails), Other: ${sb.other_minutes || 0}m, Break: ${sb.break_minutes || 0}m · ${rep.activity_sessions.length} session(s), ${noteCount} with notes, ${rep.attachments.length} file(s).`;
           rep.ai_highlights = { ...rep.ai_highlights, highlights: [rep.summary_text] };
         }
       }
