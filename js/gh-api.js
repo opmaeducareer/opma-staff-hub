@@ -1,0 +1,860 @@
+'use strict';
+
+// OPMA.in Staff Hub — Standalone GitHub Pages Client-Side Backend + Optional Private GitHub Sync
+// NOTE: Runs 100% in the browser on GitHub Pages (zero secrets embedded in public code).
+window.API = (() => {
+  const STORE_KEY = 'opma_hub_state_v1';
+  const SESSION_KEY = 'opma_hub_session_user_id';
+  const GH_CFG_KEY = 'opma_hub_gh_sync_cfg';
+
+  const DEFAULT_EMPLOYEES = [
+    { id: 1, name: 'Vijay', email: 'vijay@opma.in', pw: 'admin123', role: 'admin', department: 'HR & Admin', job_title: 'HR & Admin', avatar_color: '#4f46e5', is_active: true },
+    { id: 2, name: 'Mayank', email: 'mayank@opma.in', pw: 'staff123', role: 'staff', department: 'Operations', job_title: 'Executive', avatar_color: '#0ea5e9', is_active: true },
+    { id: 3, name: 'Anish', email: 'anish@opma.in', pw: 'staff123', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#0d9488', is_active: true },
+    { id: 4, name: 'Vivek', email: 'vivek@opma.in', pw: 'staff123', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#2563eb', is_active: true },
+    { id: 5, name: 'Dhiren', email: 'dhiren@opma.in', pw: 'staff123', role: 'staff', department: 'Accounts & Back Process', job_title: 'Accountant & Back Process', avatar_color: '#d97706', is_active: true },
+    { id: 6, name: 'Riya', email: 'riya@opma.in', pw: 'staff123', role: 'staff', department: 'Design', job_title: 'Designer', avatar_color: '#db2777', is_active: true },
+    { id: 7, name: 'Janvi', email: 'janvi@opma.in', pw: 'staff123', role: 'staff', department: 'Digital Marketing', job_title: 'Digital Marketing, Telecaller & Receptionist', avatar_color: '#7c3aed', is_active: true },
+  ];
+
+  const DEFAULT_SETTINGS = {
+    company_name: 'OPMA.in Staff Hub',
+    automation_enabled: 'true',
+    auto_reminders_enabled: 'true',
+    reminder_minutes_before: '30',
+    auto_overdue_enabled: 'true',
+    auto_recurring_enabled: 'true',
+    daily_spawn_time: '08:30',
+    auto_daily_report_enabled: 'true',
+    daily_report_time: '18:00',
+    daily_break_limit_minutes: '60',
+    alert_long_break_minutes: '30',
+    ai_provider: 'local',
+    ai_api_key: '',
+    ai_model: '',
+    ai_base_url: '',
+    webhook_url: '',
+    webhook_enabled: 'false',
+    webhook_events: 'assigned,overdue,completed,daily_report',
+    firebase_enabled: 'false',
+    firebase_mode: 'rtdb',
+    firebase_project_id: '',
+    firebase_database_url: '',
+    firebase_root_path: 'opma_staff_hub',
+    github_enabled: 'false',
+    github_owner: 'opmaeducareer',
+    github_repo: 'opma-staff-data',
+    github_branch: 'main',
+    github_folder: 'opma-data',
+    github_token: '',
+  };
+
+  function nowIso() { return new Date().toISOString(); }
+  function todayStr(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function dateOf(iso) { return iso ? todayStr(new Date(iso)) : ''; }
+
+  function loadGhCfg() {
+    try { return JSON.parse(localStorage.getItem(GH_CFG_KEY) || '{}'); } catch { return {}; }
+  }
+  function saveGhCfg(cfg) {
+    localStorage.setItem(GH_CFG_KEY, JSON.stringify(cfg));
+  }
+
+  function freshState() {
+    const ts = nowIso();
+    return {
+      nextIds: { user: 8, task: 1, subtask: 1, log: 1, notif: 1, activity: 1, auto: 2 },
+      users: DEFAULT_EMPLOYEES.map((u) => ({ ...u, created_at: ts })),
+      tasks: [],
+      subtasks: [],
+      task_logs: [],
+      time_entries: [],
+      activity_sessions: [],
+      notifications: [],
+      daily_reports: [],
+      settings: { ...DEFAULT_SETTINGS },
+      automation_runs: [
+        { id: 1, job_name: 'github_pages_init', status: 'ok', summary: 'OPMA.in Staff Hub running live on GitHub Pages.', details: {}, created_at: ts },
+      ],
+    };
+  }
+
+  function loadDB() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch { /* ignore */ }
+    const s = freshState();
+    saveDB(s);
+    return s;
+  }
+
+  let syncTimeout = null;
+  function saveDB(db, triggerSync = true) {
+    localStorage.setItem(STORE_KEY, JSON.stringify(db));
+    if (triggerSync) {
+      const cfg = loadGhCfg();
+      if (cfg.enabled && cfg.token && cfg.owner && cfg.repo) {
+        clearTimeout(syncTimeout);
+        syncTimeout = setTimeout(() => { pushToGitHub(db, cfg).catch(() => {}); }, 2500);
+      }
+    }
+  }
+
+  function sanitizeUser(u) {
+    if (!u) return null;
+    const { pw, ...rest } = u;
+    return { ...rest, is_active: Boolean(u.is_active) };
+  }
+
+  function currentUser(db) {
+    const uid = Number(localStorage.getItem(SESSION_KEY) || 0);
+    if (!uid) return null;
+    const u = db.users.find((x) => x.id === uid && x.is_active);
+    return u || null;
+  }
+
+  function effectiveTaskSeconds(t) {
+    let sec = Number(t.actual_seconds || 0);
+    if (t.active_started_at) sec += Math.max(0, Math.floor((Date.now() - Number(t.active_started_at)) / 1000));
+    return sec;
+  }
+
+  function effectiveSessionSeconds(s) {
+    if (!s.ended_at) return Math.max(0, Math.floor((Date.now() - Date.parse(s.started_at)) / 1000));
+    return Number(s.duration_seconds || 0);
+  }
+
+  function enrichTask(db, t, includeDetails = false) {
+    const u = db.users.find((x) => x.id === t.assignee_id);
+    const c = db.users.find((x) => x.id === t.created_by);
+    const subs = db.subtasks.filter((s) => s.task_id === t.id).sort((a, b) => a.sort_order - b.sort_order);
+    const out = {
+      ...t,
+      assignee_name: u ? u.name : 'Unassigned',
+      assignee_email: u ? u.email : '',
+      assignee_department: u ? u.department : '',
+      assignee_color: u ? u.avatar_color : '#64748b',
+      creator_name: c ? c.name : '',
+      effective_seconds: effectiveTaskSeconds(t),
+      timer_running: Boolean(t.active_started_at),
+      is_overdue: Boolean(t.due_at && Date.parse(t.due_at) < Date.now() && t.status !== 'completed'),
+      subtask_total: subs.length,
+      subtask_done: subs.filter((s) => s.is_done).length,
+    };
+    if (includeDetails) {
+      out.subtasks = subs;
+      out.logs = db.task_logs.filter((l) => l.task_id === t.id).slice().reverse().map((l) => {
+        const lu = db.users.find((x) => x.id === l.user_id);
+        return { ...l, user_name: lu ? lu.name : 'Auto-Pilot', user_color: lu ? lu.avatar_color : '#4f46e5' };
+      });
+      out.time_entries = db.time_entries.filter((te) => te.task_id === t.id);
+    }
+    return out;
+  }
+
+  function addNotif(db, userId, taskId, type, title, message) {
+    db.notifications.unshift({
+      id: db.nextIds.notif++,
+      user_id: Number(userId),
+      task_id: taskId ? Number(taskId) : null,
+      type,
+      title,
+      message,
+      is_read: false,
+      created_at: nowIso(),
+    });
+    if (db.notifications.length > 100) db.notifications.length = 100;
+  }
+
+  function addAutoLog(db, job_name, status, summary) {
+    db.automation_runs.unshift({
+      id: db.nextIds.auto++,
+      job_name,
+      status,
+      summary,
+      details: {},
+      created_at: nowIso(),
+    });
+    if (db.automation_runs.length > 60) db.automation_runs.length = 60;
+  }
+
+  function parseNaturalTask(db, text) {
+    const lower = text.toLowerCase();
+    let category = 'Other Work';
+    if (/\b(call|calling|phone|dial|follow-up|followup|lead|leads|telecall)\b/.test(lower)) category = 'Calling';
+    else if (/\b(email|mail|reply|inbox|quotation|quote|proposal)\b/.test(lower)) category = 'Email';
+
+    let priority = 'medium';
+    if (/\b(urgent|asap|immediately|critical)\b/.test(lower)) priority = 'urgent';
+    else if (/\b(high|important|priority)\b/.test(lower)) priority = 'high';
+    else if (/\b(low|whenever|minor)\b/.test(lower)) priority = 'low';
+
+    let recurring_rule = 'none';
+    if (/\b(weekday|weekdays|mon-fri)\b/.test(lower)) recurring_rule = 'weekdays';
+    else if (/\b(daily|every day)\b/.test(lower)) recurring_rule = 'daily';
+    else if (/\b(weekly|every week)\b/.test(lower)) recurring_rule = 'weekly';
+
+    let assigned_minutes = 60;
+    const hr = lower.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/);
+    const mn = lower.match(/(\d+)\s*(?:m|min|mins|minute|minutes)\b/);
+    if (hr) assigned_minutes = Math.round(parseFloat(hr[1]) * 60);
+    else if (mn) assigned_minutes = parseInt(mn[1], 10);
+
+    const due = new Date();
+    if (/\btomorrow\b/.test(lower)) due.setDate(due.getDate() + 1);
+    const tm = lower.match(/\b(?:by|at|before)?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/);
+    if (tm) {
+      let h = parseInt(tm[1], 10);
+      const m = tm[2] ? parseInt(tm[2], 10) : 0;
+      if (tm[3] === 'pm' && h < 12) h += 12;
+      if (tm[3] === 'am' && h === 12) h = 0;
+      due.setHours(h, m, 0, 0);
+    } else {
+      due.setHours(due.getHours() + 3, 0, 0, 0);
+    }
+
+    const staff = db.users.filter((u) => u.is_active && u.role === 'staff');
+    let assignee = staff.find((u) => new RegExp(`\\b${u.name.toLowerCase()}\\b`).test(lower));
+    let reason = assignee ? `Matched employee "${assignee.name}"` : 'Auto-selected least-loaded staff';
+    if (!assignee && staff.length) {
+      assignee = [...staff].sort((a, b) => {
+        const ca = db.tasks.filter((t) => t.assignee_id === a.id && t.status !== 'completed').length;
+        const cb = db.tasks.filter((t) => t.assignee_id === b.id && t.status !== 'completed').length;
+        return ca - cb;
+      })[0];
+    }
+
+    const title = text
+      .replace(/\b(?:assign(?:ed)?\s+to|for)\s+@?[a-z]+\b/gi, '')
+      .replace(/\b(?:by|at|before|due)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/gi, '')
+      .replace(/\b\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/gi, '')
+      .replace(/\b(today|tomorrow|daily|every day|weekdays|weekly|urgent|asap|high priority|low priority|medium priority)\b/gi, '')
+      .replace(/[,;:]+/g, ' ').replace(/\s{2,}/g, ' ').trim() || text;
+
+    const presets = {
+      Calling: ['Open lead list & prepare notes', 'Complete outbound / follow-up calls', 'Log call count & next follow-up'],
+      Email: ['Review recipients & inbox', 'Send personalized emails / quotes', 'Log sent email count'],
+      'Other Work': ['Review task instructions', 'Complete main action items', 'Update status & notify admin'],
+    };
+
+    return {
+      title: title.charAt(0).toUpperCase() + title.slice(1),
+      description: `Auto-structured from instruction: "${text}"`,
+      category,
+      priority,
+      recurring_rule,
+      assigned_minutes,
+      due_at: due.toISOString(),
+      assignee_id: assignee ? assignee.id : null,
+      assignee_name: assignee ? assignee.name : null,
+      assignment_reason: reason,
+      subtasks: presets[category] || presets['Other Work'],
+      ai_source: 'local',
+    };
+  }
+
+  function getActivitySummary(db, dateStr = todayStr(), onlyUserId = null) {
+    const users = onlyUserId ? db.users.filter((u) => u.id === onlyUserId) : db.users.filter((u) => u.is_active);
+    const sessions = db.activity_sessions.filter((s) => dateOf(s.started_at) === dateStr);
+    const limitMin = Math.max(5, parseInt(db.settings.daily_break_limit_minutes || '60', 10));
+
+    const perUser = users.map((u) => {
+      const mine = sessions.filter((s) => s.user_id === u.id);
+      const totals = { calling: 0, email: 0, other: 0, break: 0 };
+      let callCount = 0; let emailCount = 0;
+      for (const r of mine) {
+        totals[r.activity_type] = (totals[r.activity_type] || 0) + effectiveSessionSeconds(r);
+        callCount += Number(r.call_count || 0);
+        emailCount += Number(r.email_count || 0);
+      }
+      const open = db.activity_sessions.find((s) => s.user_id === u.id && !s.ended_at);
+      return {
+        user_id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        department: u.department,
+        job_title: u.job_title,
+        avatar_color: u.avatar_color,
+        current_activity: open ? open.activity_type : 'idle',
+        current_note: open ? open.note : '',
+        current_started_at: open ? open.started_at : null,
+        current_started_at_ms: open ? Date.parse(open.started_at) : null,
+        current_seconds: open ? effectiveSessionSeconds(open) : 0,
+        calling_seconds: totals.calling,
+        email_seconds: totals.email,
+        other_seconds: totals.other,
+        break_seconds: totals.break,
+        productive_seconds: totals.calling + totals.email + totals.other,
+        total_seconds: totals.calling + totals.email + totals.other + totals.break,
+        call_count: callCount,
+        email_count: emailCount,
+        over_break_limit: Math.round(totals.break / 60) > limitMin,
+      };
+    });
+
+    const team_totals = perUser.reduce((acc, u) => {
+      acc.calling_seconds += u.calling_seconds;
+      acc.email_seconds += u.email_seconds;
+      acc.other_seconds += u.other_seconds;
+      acc.break_seconds += u.break_seconds;
+      acc.call_count += u.call_count;
+      acc.email_count += u.email_count;
+      return acc;
+    }, { calling_seconds: 0, email_seconds: 0, other_seconds: 0, break_seconds: 0, call_count: 0, email_count: 0 });
+
+    return { date: dateStr, daily_break_limit_minutes: limitMin, team_totals, users: perUser, sessions };
+  }
+
+  function buildReport(db, reportDate) {
+    const tasks = db.tasks.map((t) => enrichTask(db, t, false)).filter((t) =>
+      dateOf(t.created_at) === reportDate || dateOf(t.due_at) === reportDate || dateOf(t.completed_at) === reportDate || t.status !== 'completed'
+    );
+    const act = getActivitySummary(db, reportDate);
+    const actMap = new Map(act.users.map((u) => [u.user_id, u]));
+    const completed = tasks.filter((t) => t.status === 'completed').length;
+    const stats = {
+      total: tasks.length,
+      pending: tasks.filter((t) => t.status === 'pending').length,
+      started: tasks.filter((t) => t.status === 'started').length,
+      in_process: tasks.filter((t) => t.status === 'in_process').length,
+      paused: tasks.filter((t) => t.status === 'paused').length,
+      completed,
+      overdue: tasks.filter((t) => t.is_overdue).length,
+      assigned_minutes: tasks.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
+      actual_minutes: Math.round(tasks.reduce((s, t) => s + t.effective_seconds, 0) / 60),
+      completion_rate: tasks.length ? Math.round((completed / tasks.length) * 100) : 0,
+    };
+
+    const staff_breakdown = db.users.filter((u) => u.is_active && (u.role === 'staff' || tasks.some((t) => t.assignee_id === u.id))).map((u) => {
+      const mine = tasks.filter((t) => t.assignee_id === u.id);
+      const done = mine.filter((t) => t.status === 'completed').length;
+      const a = actMap.get(u.id);
+      return {
+        user_id: u.id,
+        name: u.name,
+        email: u.email,
+        department: u.department,
+        avatar_color: u.avatar_color,
+        assigned: mine.length,
+        completed: done,
+        in_process: mine.filter((t) => t.status === 'in_process' || t.status === 'started').length,
+        overdue: mine.filter((t) => t.is_overdue).length,
+        assigned_minutes: mine.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
+        actual_minutes: Math.round(mine.reduce((s, t) => s + t.effective_seconds, 0) / 60),
+        completion_rate: mine.length ? Math.round((done / mine.length) * 100) : 0,
+        calling_minutes: a ? Math.round(a.calling_seconds / 60) : 0,
+        email_minutes: a ? Math.round(a.email_seconds / 60) : 0,
+        other_minutes: a ? Math.round(a.other_seconds / 60) : 0,
+        break_minutes: a ? Math.round(a.break_seconds / 60) : 0,
+        call_count: a ? a.call_count : 0,
+        email_count: a ? a.email_count : 0,
+        over_break_limit: a ? a.over_break_limit : false,
+      };
+    });
+
+    const summary_text = tasks.length
+      ? `Daily Summary for ${reportDate}: ${stats.completed}/${stats.total} tasks completed (${stats.completion_rate}%), ${stats.overdue} overdue. Team logged ${act.team_totals.call_count} call(s) and ${act.team_totals.email_count} email(s).`
+      : `Daily Summary for ${reportDate}: Team logged ${act.team_totals.call_count} call(s) and ${act.team_totals.email_count} email(s). No tasks assigned yet.`;
+
+    const rep = {
+      report_date: reportDate,
+      summary_text,
+      ai_highlights: {
+        highlights: [summary_text],
+        risks: stats.overdue ? [`${stats.overdue} overdue task(s) need follow-up.`] : [],
+        recommendations: ['Keep Calling, Email, Other Work & Break timers updated live for accurate daily reports.'],
+        ai_source: 'local',
+      },
+      stats,
+      staff_breakdown,
+      tasks: tasks.map((t) => ({
+        ...t,
+        actual_minutes: Math.round(t.effective_seconds / 60),
+      })),
+      generated_by: 'auto',
+      created_at: nowIso(),
+    };
+    const idx = db.daily_reports.findIndex((r) => r.report_date === reportDate);
+    if (idx >= 0) db.daily_reports[idx] = rep;
+    else db.daily_reports.unshift(rep);
+    return rep;
+  }
+
+  async function ghApi(urlPath, token, method = 'GET', body = null) {
+    const resp = await fetch(`https://api.github.com${urlPath}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!resp.ok) throw new Error(data?.message || `GitHub error (${resp.status})`);
+    return data;
+  }
+
+  async function pushToGitHub(db, cfg) {
+    const folder = (cfg.folder || 'opma-data').replace(/^\/+|\/+$/g, '');
+    const path = `${folder}/hub_state.json`;
+    const base = `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}`;
+    let sha;
+    try {
+      const existing = await ghApi(`${base}?ref=${encodeURIComponent(cfg.branch || 'main')}`, cfg.token);
+      sha = existing.sha;
+    } catch { /* new file */ }
+    const safeState = {
+      ...db,
+      users: db.users.map(sanitizeUser),
+      settings: { ...db.settings, github_token: '', ai_api_key: '' },
+    };
+    const content = btoa(unescape(encodeURIComponent(JSON.stringify(safeState, null, 2))));
+    await ghApi(base, cfg.token, 'PUT', {
+      message: `Sync OPMA.in Staff Hub (${todayStr()})`,
+      content,
+      branch: cfg.branch || 'main',
+      ...(sha ? { sha } : {}),
+    });
+    saveGhCfg({ ...cfg, last_sync_at: nowIso(), last_sync_status: 'ok', last_sync_error: null });
+  }
+
+  async function request(rawPath, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const url = new URL(rawPath, 'https://local.opma');
+    const p = url.pathname;
+    const body = options.body || {};
+    const db = loadDB();
+
+    if (method === 'GET' && p === '/api/public/info') {
+      return { company_name: db.settings.company_name };
+    }
+
+    if (method === 'POST' && p === '/api/auth/login') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const pw = String(body.password || '');
+      const u = db.users.find((x) => x.email.toLowerCase() === email && x.is_active);
+      if (!u || u.pw !== pw) throw new Error('Invalid email or password');
+      localStorage.setItem(SESSION_KEY, String(u.id));
+      return { user: sanitizeUser(u) };
+    }
+
+    if (method === 'POST' && p === '/api/auth/logout') {
+      localStorage.removeItem(SESSION_KEY);
+      return { ok: true };
+    }
+
+    const user = currentUser(db);
+    if (!user) {
+      const err = new Error('Authentication required');
+      err.status = 401;
+      throw err;
+    }
+    const isAdmin = user.role === 'admin';
+
+    if (method === 'GET' && p === '/api/auth/me') {
+      const active = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at) || null;
+      return {
+        user: sanitizeUser(user),
+        company_name: db.settings.company_name,
+        unread_notifications: db.notifications.filter((n) => n.user_id === user.id && !n.is_read).length,
+        active_activity: active,
+        automation: { enabled: db.settings.automation_enabled === 'true', last_run_at: nowIso() },
+      };
+    }
+
+    if (method === 'POST' && p === '/api/activity/switch') {
+      const type = String(body.activity_type || '').toLowerCase();
+      const ts = nowIso();
+      const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
+      if (open) {
+        open.ended_at = ts;
+        open.duration_seconds = Math.max(0, Math.floor((Date.parse(ts) - Date.parse(open.started_at)) / 1000));
+      }
+      let active = null;
+      if (type !== 'stop' && type !== 'idle') {
+        active = {
+          id: db.nextIds.activity++,
+          user_id: user.id,
+          activity_type: type,
+          note: String(body.note || '').trim(),
+          call_count: 0,
+          email_count: 0,
+          started_at: ts,
+          ended_at: null,
+          duration_seconds: 0,
+        };
+        db.activity_sessions.unshift(active);
+      }
+      saveDB(db);
+      return { active };
+    }
+
+    if (method === 'POST' && p === '/api/activity/counter') {
+      const kind = body.kind === 'email' ? 'email' : 'calling';
+      const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at && s.activity_type === kind);
+      if (open) {
+        if (kind === 'email') open.email_count += 1;
+        else open.call_count += 1;
+      } else {
+        const ts = nowIso();
+        db.activity_sessions.unshift({
+          id: db.nextIds.activity++,
+          user_id: user.id,
+          activity_type: kind,
+          note: `Logged 1 ${kind}`,
+          call_count: kind === 'calling' ? 1 : 0,
+          email_count: kind === 'email' ? 1 : 0,
+          started_at: ts,
+          ended_at: ts,
+          duration_seconds: 0,
+        });
+      }
+      saveDB(db);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/dashboard') {
+      const mine = db.tasks.filter((t) => isAdmin || t.assignee_id === user.id).map((t) => enrichTask(db, t, false));
+      const completed = mine.filter((t) => t.status === 'completed').length;
+      const stats = {
+        total: mine.length,
+        pending: mine.filter((t) => t.status === 'pending').length,
+        started: mine.filter((t) => t.status === 'started').length,
+        in_process: mine.filter((t) => t.status === 'in_process').length,
+        paused: mine.filter((t) => t.status === 'paused').length,
+        completed,
+        overdue: mine.filter((t) => t.is_overdue).length,
+        assigned_minutes: mine.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
+        actual_seconds: mine.reduce((s, t) => s + t.effective_seconds, 0),
+        completion_rate: mine.length ? Math.round((completed / mine.length) * 100) : 0,
+      };
+      const staff_workload = isAdmin ? db.users.filter((u) => u.is_active && u.role === 'staff').map((u) => {
+        const ut = mine.filter((t) => t.assignee_id === u.id && t.status !== 'completed');
+        return {
+          ...sanitizeUser(u),
+          active_tasks: ut.length,
+          active_minutes: ut.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
+          overdue_tasks: ut.filter((t) => t.is_overdue).length,
+        };
+      }) : [];
+
+      return {
+        stats,
+        active_timers: mine.filter((t) => t.timer_running),
+        priority_tasks: mine.filter((t) => t.status !== 'completed').slice(0, 8),
+        staff_workload,
+        recent_logs: db.task_logs.slice(-12).reverse().map((l) => {
+          const t = db.tasks.find((x) => x.id === l.task_id);
+          const lu = db.users.find((x) => x.id === l.user_id);
+          return { ...l, task_title: t ? t.title : '', user_name: lu ? lu.name : 'Auto-Pilot' };
+        }),
+        activity_summary: getActivitySummary(db, todayStr(), isAdmin ? null : user.id),
+        my_activity: db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at) || null,
+        automation: { enabled: db.settings.automation_enabled === 'true', last_run_at: nowIso() },
+        ai_provider: 'local',
+        daily_report_time: db.settings.daily_report_time,
+        today: todayStr(),
+      };
+    }
+
+    if (method === 'GET' && p === '/api/users') {
+      const list = (isAdmin ? db.users : [user]).map((u) => {
+        const activeTasks = db.tasks.filter((t) => t.assignee_id === u.id && t.status !== 'completed');
+        return {
+          ...sanitizeUser(u),
+          active_tasks: activeTasks.length,
+          active_minutes: activeTasks.reduce((s, t) => s + Number(t.assigned_minutes || 0), 0),
+          overdue_tasks: activeTasks.filter((t) => t.due_at && Date.parse(t.due_at) < Date.now()).length,
+          completed_today: db.tasks.filter((t) => t.assignee_id === u.id && t.status === 'completed' && dateOf(t.completed_at) === todayStr()).length,
+          total_tracked_seconds: db.tasks.filter((t) => t.assignee_id === u.id).reduce((s, t) => s + effectiveTaskSeconds(t), 0),
+        };
+      });
+      return { users: list };
+    }
+
+    if (method === 'POST' && p === '/api/users' && isAdmin) {
+      const colors = ['#4f46e5', '#0d9488', '#2563eb', '#db2777', '#d97706', '#7c3aed'];
+      const emp = {
+        id: db.nextIds.user++,
+        name: String(body.name || '').trim(),
+        email: String(body.email || '').trim().toLowerCase(),
+        pw: String(body.password || 'staff123'),
+        role: body.role === 'admin' ? 'admin' : 'staff',
+        department: String(body.department || 'Operations'),
+        job_title: String(body.job_title || 'Team Member'),
+        avatar_color: colors[Math.floor(Math.random() * colors.length)],
+        is_active: true,
+        created_at: nowIso(),
+      };
+      if (!emp.name || !emp.email) throw new Error('Name and email are required');
+      if (db.users.some((u) => u.email.toLowerCase() === emp.email)) throw new Error('Email already exists');
+      db.users.push(emp);
+      saveDB(db);
+      return { user: sanitizeUser(emp) };
+    }
+
+    const um = p.match(/^\/api\/users\/(\d+)$/);
+    if (um && isAdmin) {
+      const uid = Number(um[1]);
+      const idx = db.users.findIndex((u) => u.id === uid);
+      if (idx < 0) throw new Error('User not found');
+      if (method === 'PATCH') {
+        const u = db.users[idx];
+        if (body.name !== undefined) u.name = body.name;
+        if (body.department !== undefined) u.department = body.department;
+        if (body.job_title !== undefined) u.job_title = body.job_title;
+        if (body.role) u.role = body.role;
+        if (body.is_active !== undefined) u.is_active = Boolean(body.is_active);
+        if (body.password) u.pw = body.password;
+        saveDB(db);
+        return { user: sanitizeUser(u) };
+      }
+      if (method === 'DELETE') {
+        if (url.searchParams.get('permanent') === '1') {
+          db.tasks.forEach((t) => { if (t.assignee_id === uid) t.assignee_id = null; });
+          db.users.splice(idx, 1);
+        } else {
+          db.users[idx].is_active = false;
+        }
+        saveDB(db);
+        return { ok: true };
+      }
+    }
+
+    if (method === 'GET' && p === '/api/tasks') {
+      let list = db.tasks.filter((t) => isAdmin || t.assignee_id === user.id).map((t) => enrichTask(db, t, false));
+      const st = url.searchParams.get('status');
+      const pr = url.searchParams.get('priority');
+      const aid = url.searchParams.get('assignee_id');
+      const sc = url.searchParams.get('scope');
+      const q = (url.searchParams.get('search') || '').toLowerCase();
+      if (st) list = list.filter((t) => t.status === st);
+      if (pr) list = list.filter((t) => t.priority === pr);
+      if (aid) list = list.filter((t) => String(t.assignee_id) === aid);
+      if (sc === 'overdue') list = list.filter((t) => t.is_overdue);
+      if (sc === 'active') list = list.filter((t) => t.timer_running);
+      if (q) list = list.filter((t) => `${t.title} ${t.description} ${t.assignee_name}`.toLowerCase().includes(q));
+      return { tasks: list };
+    }
+
+    if ((method === 'POST' && p === '/api/tasks') || (method === 'POST' && p === '/api/ai/quick-create')) {
+      if (!isAdmin) throw new Error('Admin access required');
+      const parsed = p.includes('ai/quick-create') ? parseNaturalTask(db, body.text) : body;
+      const ts = nowIso();
+      const task = {
+        id: db.nextIds.task++,
+        title: String(parsed.title || '').trim(),
+        description: String(parsed.description || ''),
+        assignee_id: parsed.assignee_id ? Number(parsed.assignee_id) : null,
+        created_by: user.id,
+        status: 'pending',
+        priority: parsed.priority || 'medium',
+        category: parsed.category || 'Other Work',
+        assigned_minutes: Number(parsed.assigned_minutes || 60),
+        actual_seconds: 0,
+        active_started_at: null,
+        due_at: parsed.due_at || null,
+        started_at: null,
+        completed_at: null,
+        recurring_rule: parsed.recurring_rule || 'none',
+        ai_generated: Boolean(p.includes('ai/quick-create') || parsed.ai_generated),
+        completion_notes: '',
+        created_at: ts,
+        updated_at: ts,
+      };
+      db.tasks.unshift(task);
+      (parsed.subtasks || []).forEach((title, i) => {
+        db.subtasks.push({ id: db.nextIds.subtask++, task_id: task.id, title, is_done: false, sort_order: i });
+      });
+      db.task_logs.push({ id: db.nextIds.log++, task_id: task.id, user_id: user.id, action: 'created', note: 'Task assigned', created_at: ts });
+      if (task.assignee_id) addNotif(db, task.assignee_id, task.id, 'assigned', `New Task: ${task.title}`, `${task.priority.toUpperCase()} • ${task.assigned_minutes}m`);
+      saveDB(db);
+      return { task: enrichTask(db, task, true), parsed };
+    }
+
+    if (method === 'POST' && p === '/api/ai/parse-task') {
+      return { parsed: parseNaturalTask(db, body.text || '') };
+    }
+
+    if (method === 'POST' && p === '/api/ai/suggest-assignee') {
+      const staff = db.users.filter((u) => u.is_active && u.role === 'staff').sort((a, b) =>
+        db.tasks.filter((t) => t.assignee_id === a.id && t.status !== 'completed').length -
+        db.tasks.filter((t) => t.assignee_id === b.id && t.status !== 'completed').length
+      );
+      return { suggested: staff[0] ? { ...sanitizeUser(staff[0]), active_tasks: db.tasks.filter((t) => t.assignee_id === staff[0].id && t.status !== 'completed').length } : null };
+    }
+
+    const tsm = p.match(/^\/api\/tasks\/(\d+)\/status$/);
+    if (method === 'POST' && tsm) {
+      const t = db.tasks.find((x) => x.id === Number(tsm[1]));
+      if (!t) throw new Error('Task not found');
+      const ns = body.status;
+      const nowMs = Date.now();
+      if (ns === 'started' || ns === 'in_process') {
+        if (!t.started_at) t.started_at = nowIso();
+        if (!t.active_started_at) t.active_started_at = nowMs;
+      } else {
+        if (t.active_started_at) {
+          t.actual_seconds += Math.max(0, Math.floor((nowMs - t.active_started_at) / 1000));
+          t.active_started_at = null;
+        }
+        if (ns === 'completed') {
+          t.completed_at = nowIso();
+          if (body.note) t.completion_notes = body.note;
+        }
+      }
+      t.status = ns;
+      t.updated_at = nowIso();
+      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status', note: body.note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
+      saveDB(db);
+      return { task: enrichTask(db, t, true) };
+    }
+
+    const tm = p.match(/^\/api\/tasks\/(\d+)$/);
+    if (tm) {
+      const tid = Number(tm[1]);
+      const idx = db.tasks.findIndex((x) => x.id === tid);
+      if (idx < 0) throw new Error('Task not found');
+      if (method === 'GET') return { task: enrichTask(db, db.tasks[idx], true) };
+      if (method === 'PATCH' && isAdmin) {
+        Object.assign(db.tasks[idx], body, { updated_at: nowIso() });
+        saveDB(db);
+        return { task: enrichTask(db, db.tasks[idx], true) };
+      }
+      if (method === 'DELETE' && isAdmin) {
+        db.tasks.splice(idx, 1);
+        saveDB(db);
+        return { ok: true };
+      }
+    }
+
+    const subAdd = p.match(/^\/api\/tasks\/(\d+)\/subtasks$/);
+    if (method === 'POST' && subAdd) {
+      const sub = { id: db.nextIds.subtask++, task_id: Number(subAdd[1]), title: String(body.title || ''), is_done: false, sort_order: db.subtasks.length };
+      db.subtasks.push(sub);
+      saveDB(db);
+      return { subtask: sub };
+    }
+
+    const subMod = p.match(/^\/api\/subtasks\/(\d+)$/);
+    if (subMod) {
+      const idx = db.subtasks.findIndex((s) => s.id === Number(subMod[1]));
+      if (idx < 0) throw new Error('Subtask not found');
+      if (method === 'PATCH') db.subtasks[idx].is_done = Boolean(body.is_done);
+      if (method === 'DELETE') db.subtasks.splice(idx, 1);
+      saveDB(db);
+      return { ok: true };
+    }
+
+    const cm = p.match(/^\/api\/tasks\/(\d+)\/comments$/);
+    if (method === 'POST' && cm) {
+      db.task_logs.push({ id: db.nextIds.log++, task_id: Number(cm[1]), user_id: user.id, action: 'comment', note: String(body.note || ''), created_at: nowIso() });
+      saveDB(db);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/notifications') {
+      const mine = db.notifications.filter((n) => n.user_id === user.id);
+      return { notifications: mine, unread_count: mine.filter((n) => !n.is_read).length };
+    }
+    const nrm = p.match(/^\/api\/notifications\/(\d+)\/read$/);
+    if (method === 'POST' && nrm) {
+      const n = db.notifications.find((x) => x.id === Number(nrm[1]));
+      if (n) n.is_read = true;
+      saveDB(db, false);
+      return { ok: true };
+    }
+    if (method === 'POST' && p === '/api/notifications/read-all') {
+      db.notifications.forEach((n) => { if (n.user_id === user.id) n.is_read = true; });
+      saveDB(db, false);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/reports') {
+      return { reports: db.daily_reports };
+    }
+    if (method === 'POST' && p === '/api/reports/generate') {
+      const rep = buildReport(db, body.date || todayStr());
+      saveDB(db);
+      return { report: rep };
+    }
+    const rm = p.match(/^\/api\/reports\/(\d{4}-\d{2}-\d{2})$/);
+    if (method === 'GET' && rm) {
+      return { report: buildReport(db, rm[1]) };
+    }
+
+    if (method === 'GET' && p === '/api/settings' && isAdmin) {
+      const cfg = loadGhCfg();
+      return {
+        settings: { ...db.settings, github_enabled: cfg.enabled ? 'true' : 'false', github_owner: cfg.owner || 'opmaeducareer', github_repo: cfg.repo || 'opma-staff-data', github_folder: cfg.folder || 'opma-data', github_token_configured: Boolean(cfg.token), github_token: cfg.token ? '••••••••' + cfg.token.slice(-4) : '' },
+        automation: { enabled: db.settings.automation_enabled === 'true', last_run_at: nowIso() },
+        firebase: { enabled: false },
+        github: { enabled: Boolean(cfg.enabled), owner: cfg.owner, repo: cfg.repo, last_sync_at: cfg.last_sync_at, last_sync_status: cfg.last_sync_status, last_sync_error: cfg.last_sync_error },
+      };
+    }
+
+    if (method === 'PATCH' && p === '/api/settings' && isAdmin) {
+      const cfg = loadGhCfg();
+      if (body.github_enabled !== undefined) cfg.enabled = body.github_enabled === 'true';
+      if (body.github_owner !== undefined) cfg.owner = body.github_owner;
+      if (body.github_repo !== undefined) cfg.repo = body.github_repo;
+      if (body.github_folder !== undefined) cfg.folder = body.github_folder;
+      if (body.github_token && !String(body.github_token).startsWith('••••')) cfg.token = body.github_token;
+      saveGhCfg(cfg);
+      Object.assign(db.settings, body, { github_token: '' });
+      saveDB(db, false);
+      return { settings: { ...db.settings }, automation: { enabled: true } };
+    }
+
+    if (method === 'POST' && p === '/api/github/test' && isAdmin) {
+      const cfg = loadGhCfg();
+      const me = await ghApi('/user', cfg.token);
+      return { ok: true, login: me.login };
+    }
+
+    if (method === 'POST' && p === '/api/github/create-repo' && isAdmin) {
+      const cfg = loadGhCfg();
+      const me = await ghApi('/user', cfg.token);
+      const repoName = cfg.repo || 'opma-staff-data';
+      try {
+        await ghApi(`/repos/${me.login}/${repoName}`, cfg.token);
+        return { owner: me.login, repo: repoName, created: false };
+      } catch {
+        await ghApi('/user/repos', cfg.token, 'POST', { name: repoName, private: true, auto_init: true });
+        return { owner: me.login, repo: repoName, created: true };
+      }
+    }
+
+    if (method === 'POST' && p === '/api/github/sync' && isAdmin) {
+      const cfg = loadGhCfg();
+      await pushToGitHub(db, cfg);
+      return { ok: true, owner: cfg.owner, repo: cfg.repo, counts: { users: db.users.length, tasks: db.tasks.length, reports: db.daily_reports.length } };
+    }
+
+    if (method === 'GET' && p === '/api/automation/logs') {
+      return { logs: db.automation_runs, automation: { enabled: true } };
+    }
+    if (method === 'POST' && p === '/api/automation/run') {
+      addAutoLog(db, 'manual_cycle', 'ok', 'Automation check completed.');
+      saveDB(db, false);
+      return { ok: true, spawned: 0, reminded: 0, escalated: 0 };
+    }
+
+    return { ok: true };
+  }
+
+  return {
+    get: (p) => request(p, { method: 'GET' }),
+    post: (p, body) => request(p, { method: 'POST', body }),
+    patch: (p, body) => request(p, { method: 'PATCH', body }),
+    del: (p) => request(p, { method: 'DELETE' }),
+  };
+})();
