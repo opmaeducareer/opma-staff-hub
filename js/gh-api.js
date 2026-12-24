@@ -172,6 +172,47 @@ window.API = (() => {
     if (!res.ok) console.warn('[OPMA Firebase sync write failed]', res.error);
   }
 
+  function stripAttachmentBlobs(dbObj) {
+    if (!dbObj || !Array.isArray(dbObj.attachments)) return dbObj;
+    return {
+      ...dbObj,
+      attachments: dbObj.attachments.map((a) => {
+        if (!a) return a;
+        const { data_url, ...meta } = a;
+        return meta;
+      }),
+    };
+  }
+
+  function safeSetLocal(key, val) {
+    try {
+      localStorage.setItem(key, val);
+    } catch (e) {
+      console.warn('[OPMA localStorage quota warning]', e?.message || e);
+    }
+  }
+
+  const blobMemoryCache = new Map();
+
+  async function fetchAttachmentBlob(attId) {
+    const key = Number(attId);
+    if (blobMemoryCache.has(key)) return blobMemoryCache.get(key);
+    const res = await fbReq(`/attachment_blobs/id_${key}`, 'GET', null, 20000);
+    const dataUrl = res.ok && res.data && res.data.data_url ? res.data.data_url : (typeof res.data === 'string' ? res.data : '');
+    if (dataUrl) blobMemoryCache.set(key, dataUrl);
+    return dataUrl;
+  }
+
+  async function hydrateAttachmentBlobs(atts) {
+    const list = atts || [];
+    await Promise.all(list.map(async (a) => {
+      if (!a || a.data_url) return;
+      const url = await fetchAttachmentBlob(a.id);
+      if (url) a.data_url = url;
+    }));
+    return list;
+  }
+
   function fbSaveCollectionDiff(prevDb, nextDb, extra = {}) {
     if (!getFbUrl()) return;
     const patch = {};
@@ -186,8 +227,10 @@ window.API = (() => {
       ['daily_reports', 'd_', (x) => x.report_date],
     ];
     for (const [col, prefix, keyFn] of cols) {
-      const prevMap = arrToObj(prevDb[col], prefix, keyFn);
-      const nextMap = arrToObj(nextDb[col], prefix, keyFn);
+      const prevSrc = col === 'attachments' ? stripAttachmentBlobs(prevDb).attachments : prevDb[col];
+      const nextSrc = col === 'attachments' ? stripAttachmentBlobs(nextDb).attachments : nextDb[col];
+      const prevMap = arrToObj(prevSrc, prefix, keyFn);
+      const nextMap = arrToObj(nextSrc, prefix, keyFn);
       for (const [k, v] of Object.entries(nextMap)) {
         if (JSON.stringify(prevMap[k]) !== JSON.stringify(v)) {
           patch[`${col}/${k}`] = v;
@@ -196,6 +239,7 @@ window.API = (() => {
       for (const k of Object.keys(prevMap)) {
         if (!(k in nextMap)) {
           patch[`${col}/${k}`] = null;
+          if (col === 'attachments') patch[`attachment_blobs/${k}`] = null;
         }
       }
     }
@@ -216,22 +260,43 @@ window.API = (() => {
         return { changed: false, newNotifs: [] };
       }
 
-      const rootRes = await fbReq('', 'GET', null, 7000);
-      if (!rootRes.ok) return { changed: false, newNotifs: [] };
-      const remote = rootRes.data;
+      // Fetch ONLY lightweight collections in parallel — NEVER download heavy attachment_blobs on sync!
+      const [uRes, tRes, sRes, aRes, lRes, nRes, attRes, rRes] = await Promise.all([
+        fbReq('/users', 'GET', null, 7000),
+        fbReq('/tasks', 'GET', null, 7000),
+        fbReq('/subtasks', 'GET', null, 7000),
+        fbReq('/activity_sessions', 'GET', null, 7000),
+        fbReq('/task_logs', 'GET', null, 7000),
+        fbReq('/notifications', 'GET', null, 7000),
+        fbReq('/attachments', 'GET', null, 7000),
+        fbReq('/daily_reports', 'GET', null, 7000),
+      ]);
+      if (!uRes.ok || !tRes.ok) return { changed: false, newNotifs: [] };
+      const remote = {
+        users: uRes.data,
+        tasks: tRes.data,
+        subtasks: sRes.data,
+        activity_sessions: aRes.data,
+        task_logs: lRes.data,
+        notifications: nRes.data,
+        attachments: attRes.data,
+        daily_reports: rRes.data,
+        meta: metaRes.data,
+      };
       const localDb = loadDB();
 
       // Seed Firebase if completely empty (first device to connect!)
-      if (!remote || (!remote.users && !remote.tasks && !remote.meta)) {
+      if (!remote.users && !remote.tasks && !remote.meta) {
+        const cleanLocal = stripAttachmentBlobs(localDb);
         const seedPatch = {
-          users: arrToObj(localDb.users, 'id_', (x) => x.id),
-          tasks: arrToObj(localDb.tasks, 'id_', (x) => x.id),
-          subtasks: arrToObj(localDb.subtasks, 'id_', (x) => x.id),
-          activity_sessions: arrToObj(localDb.activity_sessions, 'id_', (x) => x.id),
-          task_logs: arrToObj(localDb.task_logs, 'id_', (x) => x.id),
-          notifications: arrToObj(localDb.notifications, 'id_', (x) => x.id),
-          attachments: arrToObj(localDb.attachments, 'id_', (x) => x.id),
-          daily_reports: arrToObj(localDb.daily_reports, 'd_', (x) => x.report_date),
+          users: arrToObj(cleanLocal.users, 'id_', (x) => x.id),
+          tasks: arrToObj(cleanLocal.tasks, 'id_', (x) => x.id),
+          subtasks: arrToObj(cleanLocal.subtasks, 'id_', (x) => x.id),
+          activity_sessions: arrToObj(cleanLocal.activity_sessions, 'id_', (x) => x.id),
+          task_logs: arrToObj(cleanLocal.task_logs, 'id_', (x) => x.id),
+          notifications: arrToObj(cleanLocal.notifications, 'id_', (x) => x.id),
+          attachments: arrToObj(cleanLocal.attachments, 'id_', (x) => x.id),
+          daily_reports: arrToObj(cleanLocal.daily_reports, 'd_', (x) => x.report_date),
         };
         await fbWritePatch(seedPatch);
         return { changed: false, newNotifs: [] };
@@ -239,6 +304,11 @@ window.API = (() => {
 
       const myUid = Number(localStorage.getItem(SESSION_KEY) || 0);
       const knownNotifIds = new Set((localDb.notifications || []).map((n) => n.id));
+      const cleanAtts = objToArr(remote.attachments).map((a) => {
+        if (!a) return a;
+        const { data_url, ...meta } = a;
+        return meta;
+      });
       const merged = {
         ...localDb,
         users: objToArr(remote.users).length ? objToArr(remote.users).sort((a, b) => a.id - b.id) : localDb.users,
@@ -247,7 +317,7 @@ window.API = (() => {
         activity_sessions: objToArr(remote.activity_sessions).sort((a, b) => Date.parse(b.started_at || 0) - Date.parse(a.started_at || 0)),
         task_logs: objToArr(remote.task_logs).sort((a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)),
         notifications: objToArr(remote.notifications).sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)),
-        attachments: objToArr(remote.attachments).sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)),
+        attachments: cleanAtts.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)),
         daily_reports: objToArr(remote.daily_reports).sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || ''))),
       };
 
@@ -264,10 +334,10 @@ window.API = (() => {
         JSON.stringify(localDb.notifications) !== JSON.stringify(merged.notifications) ||
         JSON.stringify(localDb.activity_sessions) !== JSON.stringify(merged.activity_sessions) ||
         JSON.stringify(localDb.users) !== JSON.stringify(merged.users) ||
-        JSON.stringify(localDb.attachments) !== JSON.stringify(merged.attachments) ||
+        JSON.stringify(stripAttachmentBlobs(localDb).attachments) !== JSON.stringify(merged.attachments) ||
         JSON.stringify(localDb.task_logs) !== JSON.stringify(merged.task_logs);
 
-      localStorage.setItem(STORE_KEY, JSON.stringify(merged));
+      safeSetLocal(STORE_KEY, JSON.stringify(merged));
       lastSeenMetaTs = remoteMetaTs || Date.now();
       return { changed, newNotifs };
     } finally {
@@ -302,7 +372,7 @@ window.API = (() => {
         prev = freshState();
       }
     }
-    localStorage.setItem(STORE_KEY, JSON.stringify(db));
+    safeSetLocal(STORE_KEY, JSON.stringify(stripAttachmentBlobs(db)));
     if (triggerSync && getFbUrl()) {
       fbSaveCollectionDiff(prev, db);
     }
@@ -1108,7 +1178,13 @@ window.API = (() => {
       const tid = Number(tm[1]);
       const idx = db.tasks.findIndex((x) => x.id === tid);
       if (idx < 0) throw new Error('Task not found');
-      if (method === 'GET') return { task: enrichTask(db, db.tasks[idx], true) };
+      if (method === 'GET') {
+        const enriched = enrichTask(db, db.tasks[idx], true);
+        if (enriched.attachments && enriched.attachments.length) {
+          await hydrateAttachmentBlobs(enriched.attachments);
+        }
+        return { task: enriched };
+      }
       if (method === 'PATCH' && isAdmin) {
         const cur = db.tasks[idx];
         const { change_note, note, ...fields } = body;
@@ -1173,9 +1249,11 @@ window.API = (() => {
       if (!db.attachments) db.attachments = [];
       if (!db.nextIds.attachment) db.nextIds.attachment = 1;
       const sz = Number(body.size_bytes || 0);
-      if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
+      if (sz > 3 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~3 MB per file (use localhost/Render server for up to 25 MB files).');
+      const attId = genId();
+      const dataUrl = String(body.data_base64 || '');
       const att = {
-        id: genId(),
+        id: attId,
         task_id: null,
         activity_session_id: body.activity_session_id ? Number(body.activity_session_id) : null,
         uploaded_by: user.id,
@@ -1183,13 +1261,16 @@ window.API = (() => {
         original_name: String(body.name || 'file'),
         mime_type: String(body.mime_type || 'application/octet-stream'),
         size_bytes: sz,
-        data_url: String(body.data_base64 || ''),
         kind: 'activity',
         created_at: nowIso(),
       };
+      if (dataUrl) {
+        blobMemoryCache.set(attId, dataUrl);
+        if (getFbUrl()) await fbReq(`/attachment_blobs/id_${attId}`, 'PUT', { data_url: dataUrl }, 25000);
+      }
       db.attachments.unshift(att);
       saveDB(db);
-      return { attachment: att };
+      return { attachment: { ...att, data_url: dataUrl } };
     }
 
     const attAdd = p.match(/^\/api\/tasks\/(\d+)\/attachments$/);
@@ -1197,18 +1278,23 @@ window.API = (() => {
       if (!db.attachments) db.attachments = [];
       if (!db.nextIds.attachment) db.nextIds.attachment = 1;
       const sz = Number(body.size_bytes || 0);
-      if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
+      if (sz > 3 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~3 MB per file (use localhost/Render server for up to 25 MB files).');
+      const attId = genId();
+      const dataUrl = String(body.data_base64 || '');
       const att = {
-        id: genId(),
+        id: attId,
         task_id: Number(attAdd[1]),
         uploaded_by: user.id,
         uploader_name: user.name,
         original_name: String(body.name || 'file'),
         mime_type: String(body.mime_type || 'application/octet-stream'),
         size_bytes: sz,
-        data_url: String(body.data_base64 || ''),
         created_at: nowIso(),
       };
+      if (dataUrl) {
+        blobMemoryCache.set(attId, dataUrl);
+        if (getFbUrl()) await fbReq(`/attachment_blobs/id_${attId}`, 'PUT', { data_url: dataUrl }, 25000);
+      }
       db.attachments.unshift(att);
       db.task_logs.push({ id: genId(), task_id: att.task_id, user_id: user.id, action: 'attachment', note: `Uploaded file: ${att.original_name}`, created_at: nowIso() });
       const tk = db.tasks.find((t) => t.id === att.task_id);
@@ -1218,7 +1304,7 @@ window.API = (() => {
         addNotif(db, tk.assignee_id, att.task_id, 'assigned', `Document Attached: ${tk.title}`, `${user.name} attached "${att.original_name}" to your task.`);
       }
       saveDB(db);
-      return { attachment: att };
+      return { attachment: { ...att, data_url: dataUrl } };
     }
     const attDel = p.match(/^\/api\/attachments\/(\d+)$/);
     if (method === 'DELETE' && attDel) {
@@ -1287,6 +1373,9 @@ window.API = (() => {
         }
         return false;
       });
+      if (dayAtts.length) {
+        await hydrateAttachmentBlobs(dayAtts);
+      }
       rep.attachments = dayAtts;
       rep.activity_sessions = daySessions;
       rep.tasks = rep.tasks.map((t) => ({
