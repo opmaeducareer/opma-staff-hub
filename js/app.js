@@ -47,14 +47,30 @@
     if (timer) {
       if (active && active.started_at) {
         const secs = Math.max(0, Math.floor((Date.now() - Date.parse(active.started_at)) / 1000));
-        const m = ACT_META[type] || ACT_META.idle;
+        const mins = Math.floor(secs / 60);
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        const label = active.task_title ? `${(ACT_META[type] || ACT_META.idle).icon} ${active.task_title.slice(0, 22)}` : `${(ACT_META[type] || ACT_META.idle).icon} ${(ACT_META[type] || ACT_META.idle).label}`;
         timer.className = `timer-pill ${type === 'break' ? 'warn' : 'running'}`;
-        timer.textContent = `${m.icon} ${m.label} · ${fmtTimer(secs)}`;
+        timer.textContent = `${label} · ${h}h ${String(m).padStart(2, '0')}m`;
       } else {
         timer.className = 'timer-pill';
-        timer.textContent = 'Idle · 00:00:00';
+        timer.textContent = 'Not Started';
       }
     }
+  }
+
+  async function refreshActivityTaskDropdown() {
+    const sel = document.getElementById('act-task-select');
+    if (!sel || !state.user) return;
+    try {
+      const res = await API.get('/api/tasks');
+      const openTasks = (res.tasks || []).filter((t) => t.status !== 'completed' && (state.user.role === 'admin' || t.assignee_id === state.user.id));
+      const curVal = sel.value || String(state.myActivity?.task_id || '');
+      sel.innerHTML = `<option value="">General work (no task)</option>` + openTasks.map((t) =>
+        `<option value="${t.id}" ${String(t.id) === curVal ? 'selected' : ''}>#${t.id} ${esc(t.title.slice(0, 42))}${state.user.role === 'admin' ? ` (${esc(t.assignee_name)})` : ''}</option>`
+      ).join('');
+    } catch { /* ignore */ }
   }
 
   function todayStr() {
@@ -498,6 +514,7 @@
     state.automation = d.automation;
     state.myActivity = d.my_activity || null;
     renderActivityBar();
+    refreshActivityTaskDropdown();
 
     const pill = document.getElementById('auto-status-pill');
     pill.classList.toggle('paused', !d.automation.enabled);
@@ -1822,6 +1839,7 @@
     updateSidebarUser();
     loadNotifications();
     connectSSE();
+    refreshActivityTaskDropdown();
     if (state.user.role === 'admin') loadUsers();
     setView(state.view);
   }
@@ -1880,25 +1898,64 @@
     // Assign Task top button
     document.getElementById('new-task-top-btn').onclick = () => openTaskModal();
 
-    // OPMA.in Live Activity Bar buttons
+    // OPMA.in Live Activity Bar buttons (supports linking to any added task + Close Work!)
     document.querySelectorAll('#activity-bar .act-btn').forEach((btn) => {
       btn.onclick = async () => {
         const type = btn.getAttribute('data-act');
+        const taskSel = document.getElementById('act-task-select');
+        const taskId = taskSel && taskSel.value ? Number(taskSel.value) : null;
         let note = '';
         if (type === 'break') {
           note = prompt('Break reason (optional):', 'Tea / Lunch break') || '';
-        } else if (type !== 'stop' && type !== state.myActivity?.activity_type) {
-          note = '';
         }
         try {
-          const res = await API.post('/api/activity/switch', { activity_type: type, note });
+          const res = await API.post('/api/activity/switch', {
+            activity_type: type,
+            note,
+            task_id: type === 'break' ? null : taskId,
+          });
           state.myActivity = res.active || null;
           renderActivityBar();
-          toast(type === 'stop' ? 'Activity timer stopped.' : `Switched to ${ACT_META[type].icon} ${ACT_META[type].label}`, 'success');
-          if (state.view === 'dashboard' || state.view === 'reports') renderView(false);
+          const msg = res.active?.task_title
+            ? `Started ${ACT_META[type].icon} ${ACT_META[type].label} on "${res.active.task_title}"`
+            : `Started ${ACT_META[type].icon} ${ACT_META[type].label}`;
+          toast(msg, 'success');
+          if (state.view === 'dashboard' || state.view === 'tasks' || state.view === 'reports') renderView(false);
         } catch (err) { toast(err.message, 'error'); }
       };
     });
+    const closeWorkBtn = document.getElementById('act-close-work');
+    if (closeWorkBtn) {
+      closeWorkBtn.onclick = async () => {
+        if (!confirm('Close your current work & pause any running task timers?')) return;
+        try {
+          const res = await API.post('/api/activity/close-work', {});
+          state.myActivity = null;
+          renderActivityBar();
+          const u = res.today_user || {};
+          openModal(`
+            <div class="modal-head">
+              <h2>■ Work Closed Summary</h2>
+              <button class="icon-btn" id="m-close">&times;</button>
+            </div>
+            <div class="stack-md">
+              <p class="muted" style="margin:0;">Your live activity timer and any running task timers have been stopped and saved.</p>
+              <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);">
+                <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtDurMin(Math.round((u.calling_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.call_count || 0} calls logged</span></div>
+                <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtDurMin(Math.round((u.email_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.email_count || 0} emails logged</span></div>
+                <div class="kpi-card"><span class="kpi-label">📋 Other Work</span><strong class="kpi-val">${fmtDurMin(Math.round((u.other_seconds || 0) / 60))}</strong></div>
+                <div class="kpi-card kpi-amber"><span class="kpi-label">☕ Break</span><strong class="kpi-val">${fmtDurMin(Math.round((u.break_seconds || 0) / 60))}</strong></div>
+              </div>
+              <div class="modal-foot"><button class="btn btn-primary" id="m-done">Done</button></div>
+            </div>
+          `);
+          document.getElementById('m-close').onclick = closeModal;
+          document.getElementById('m-done').onclick = closeModal;
+          refreshActivityTaskDropdown();
+          renderView(false);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    }
     document.getElementById('act-add-call').onclick = async () => {
       try {
         await API.post('/api/activity/counter', { kind: 'calling', delta: 1 });
