@@ -15,6 +15,7 @@
     unreadCount: 0,
     dashboard: null,
     myActivity: null,
+    myTodayCounts: { call_count: 0, email_count: 0 },
     automation: null,
     sse: null,
     ticker: null,
@@ -35,7 +36,27 @@
     return `<span class="act-badge act-badge-${esc(type || 'idle')}">${m.icon} ${esc(m.label)}</span>`;
   }
 
+  function updateCounterButtons(todayUser = null) {
+    if (todayUser) {
+      state.myTodayCounts = {
+        call_count: Number(todayUser.call_count || 0),
+        email_count: Number(todayUser.email_count || 0),
+      };
+    }
+    const cBtn = document.getElementById('act-add-call');
+    const eBtn = document.getElementById('act-add-email');
+    if (cBtn) cBtn.textContent = state.myTodayCounts.call_count > 0 ? `📞 +1 Call (${state.myTodayCounts.call_count})` : '📞 +1 Call';
+    if (eBtn) eBtn.textContent = state.myTodayCounts.email_count > 0 ? `✉️ +1 Email (${state.myTodayCounts.email_count})` : '✉️ +1 Email';
+  }
+
+  function fmtWorkDur(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    if (s > 0 && s < 60) return `${s}s`;
+    return fmtDurMin(Math.round(s / 60));
+  }
+
   function renderActivityBar() {
+    updateCounterButtons();
     const bar = document.getElementById('activity-bar');
     if (!bar) return;
     const active = state.myActivity;
@@ -652,6 +673,12 @@
           <label>${cur ? 'Note for stopping / changing work' : (activityType === 'break' ? 'Break reason / note' : 'Work note')} <span style="color:var(--rose);">* (Required)</span></label>
           <textarea id="as-note" required placeholder="${activityType === 'break' ? 'e.g., Completed 12 calls, taking 15 min tea/lunch break...' : 'Explain what you finished on the previous task/activity and what you are switching to...'}"></textarea>
         </div>
+        ${cur && (cur.activity_type === 'calling' || cur.activity_type === 'email') ? `
+          <div class="field">
+            <label>${cur.activity_type === 'calling' ? '📞 Add Calls Made (optional)' : '✉️ Add Emails Sent (optional)'}</label>
+            <input id="as-count-delta" type="number" min="0" max="500" placeholder="e.g., 5 (adds to today's count)" />
+          </div>
+        ` : ''}
         <div class="field">
           <label>📎 Upload Relevant Document / Proof${proofTaskId ? ` (Task #${proofTaskId})` : ''} (Optional — PDF, Images, Word, Excel)</label>
           <input id="as-files" type="file" multiple />
@@ -680,6 +707,12 @@
       btn.textContent = 'Saving...';
       try {
         const filesEl = document.getElementById('as-files');
+        const deltaEl = document.getElementById('as-count-delta');
+        const deltaNum = deltaEl ? Math.max(0, Math.round(Number(deltaEl.value) || 0)) : 0;
+        if (cur && deltaNum > 0 && (cur.activity_type === 'calling' || cur.activity_type === 'email')) {
+          const cntRes = await API.post('/api/activity/counter', { kind: cur.activity_type, delta: deltaNum, note });
+          if (cntRes.today_user) updateCounterButtons(cntRes.today_user);
+        }
         let uploadedCount = 0;
         const prevSessionId = cur?.id || null;
         const res = await API.post('/api/activity/switch', {
@@ -688,6 +721,7 @@
           stop_note: note,
           task_id: activityType === 'break' ? null : taskId,
         });
+        if (res.today_user) updateCounterButtons(res.today_user);
         if (filesEl && filesEl.files.length > 0) {
           if (proofTaskId) {
             uploadedCount = await uploadFilesToTask(proofTaskId, filesEl.files);
@@ -725,6 +759,16 @@
           <label>Work Summary Note <span style="color:var(--rose);">* (Required — sent to Vijay's Daily Report)</span></label>
           <textarea id="cw-note" required placeholder="Describe what work you finished today (calls made, emails sent, follow-ups, pending items)..."></textarea>
         </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label>📞 Add Calls Made (optional)</label>
+            <input id="cw-calls" type="number" min="0" max="500" placeholder="0" />
+          </div>
+          <div class="field">
+            <label>✉️ Add Emails Sent (optional)</label>
+            <input id="cw-emails" type="number" min="0" max="500" placeholder="0" />
+          </div>
+        </div>
         <div class="field">
           <label>📎 Upload Relevant Document / Proof${linkedTaskId ? ` (Task #${linkedTaskId})` : ''} (Optional — PDF, Images, Word, Excel)</label>
           <input id="cw-files" type="file" multiple />
@@ -750,6 +794,16 @@
       const btn = document.getElementById('cw-submit');
       btn.disabled = true; btn.textContent = 'Closing...';
       try {
+        const callsAdd = Math.max(0, Math.round(Number(document.getElementById('cw-calls')?.value || 0)));
+        const emailsAdd = Math.max(0, Math.round(Number(document.getElementById('cw-emails')?.value || 0)));
+        if (callsAdd > 0) {
+          const r = await API.post('/api/activity/counter', { kind: 'calling', delta: callsAdd, note });
+          if (r.today_user) updateCounterButtons(r.today_user);
+        }
+        if (emailsAdd > 0) {
+          const r = await API.post('/api/activity/counter', { kind: 'email', delta: emailsAdd, note });
+          if (r.today_user) updateCounterButtons(r.today_user);
+        }
         const filesEl = document.getElementById('cw-files');
         const prevSessionId = state.myActivity?.id || null;
         let uploadedCount = 0;
@@ -762,8 +816,11 @@
         }
         const res = await API.post('/api/activity/close-work', { note });
         state.myActivity = null;
-        renderActivityBar();
         const u = res.today_user || {};
+        updateCounterButtons(u);
+        renderActivityBar();
+        const cc = Number(u.call_count || 0);
+        const ec = Number(u.email_count || 0);
         openModal(`
           <div class="modal-head">
             <h2>■ Work Closed Summary</h2>
@@ -772,10 +829,10 @@
           <div class="stack-md">
             <div style="padding:10px 12px;border-radius:9px;background:var(--emerald-soft);color:var(--emerald);font-size:13px;"><strong>Saved Note:</strong> ${esc(note)}${uploadedCount ? `<br/><strong>Uploaded:</strong> ${uploadedCount} document(s)` : ''}</div>
             <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);">
-              <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtDurMin(Math.round((u.calling_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.call_count || 0} calls logged</span></div>
-              <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtDurMin(Math.round((u.email_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.email_count || 0} emails logged</span></div>
-              <div class="kpi-card"><span class="kpi-label">📋 Other Work</span><strong class="kpi-val">${fmtDurMin(Math.round((u.other_seconds || 0) / 60))}</strong></div>
-              <div class="kpi-card kpi-amber"><span class="kpi-label">☕ Break</span><strong class="kpi-val">${fmtDurMin(Math.round((u.break_seconds || 0) / 60))}</strong></div>
+              <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtWorkDur(u.calling_seconds)}</strong><span class="kpi-sub">${cc} ${cc === 1 ? 'call' : 'calls'} logged</span></div>
+              <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtWorkDur(u.email_seconds)}</strong><span class="kpi-sub">${ec} ${ec === 1 ? 'email' : 'emails'} logged</span></div>
+              <div class="kpi-card"><span class="kpi-label">📋 Other Work</span><strong class="kpi-val">${fmtWorkDur(u.other_seconds)}</strong></div>
+              <div class="kpi-card kpi-amber"><span class="kpi-label">☕ Break</span><strong class="kpi-val">${fmtWorkDur(u.break_seconds)}</strong></div>
             </div>
             <div class="modal-foot"><button class="btn btn-primary" id="m-done">Done</button></div>
           </div>
@@ -831,6 +888,8 @@
     state.dashboard = d;
     state.automation = d.automation;
     state.myActivity = d.my_activity || null;
+    const mySum = (d.activity_summary?.users || []).find((x) => x.user_id === state.user?.id);
+    if (mySum) updateCounterButtons(mySum);
     renderActivityBar();
     refreshActivityTaskDropdown();
 
@@ -2391,15 +2450,19 @@
     }
     document.getElementById('act-add-call').onclick = async () => {
       try {
-        await API.post('/api/activity/counter', { kind: 'calling', delta: 1 });
-        toast('📞 +1 Call logged!', 'success');
+        const res = await API.post('/api/activity/counter', { kind: 'calling', delta: 1 });
+        if (res.today_user) updateCounterButtons(res.today_user);
+        else { state.myTodayCounts.call_count += 1; updateCounterButtons(); }
+        toast(`📞 +1 Call logged! (Today: ${state.myTodayCounts.call_count})`, 'success');
         if (state.view === 'dashboard' || state.view === 'reports') renderView(false);
       } catch (err) { toast(err.message, 'error'); }
     };
     document.getElementById('act-add-email').onclick = async () => {
       try {
-        await API.post('/api/activity/counter', { kind: 'email', delta: 1 });
-        toast('✉️ +1 Email logged!', 'success');
+        const res = await API.post('/api/activity/counter', { kind: 'email', delta: 1 });
+        if (res.today_user) updateCounterButtons(res.today_user);
+        else { state.myTodayCounts.email_count += 1; updateCounterButtons(); }
+        toast(`✉️ +1 Email logged! (Today: ${state.myTodayCounts.email_count})`, 'success');
         if (state.view === 'dashboard' || state.view === 'reports') renderView(false);
       } catch (err) { toast(err.message, 'error'); }
     };
@@ -2468,6 +2531,7 @@
       state.companyName = me.company_name || state.companyName;
       state.unreadCount = me.unread_notifications || 0;
       state.myActivity = me.active_activity || null;
+      if (me.today_user) updateCounterButtons(me.today_user);
       renderActivityBar();
       showApp();
     } catch {
