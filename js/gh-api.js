@@ -564,12 +564,27 @@ window.API = (() => {
       const note = String(body.note || '').trim();
       if (!note) throw new Error('Please add a work summary note before closing.');
       const ts = nowIso();
-      const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
+      let open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
       if (open) {
         open.ended_at = ts;
         open.duration_seconds = Math.max(0, Math.floor((Date.parse(ts) - Date.parse(open.started_at)) / 1000));
         const tag = `[Stopped] ${note}`;
         open.note = open.note ? `${open.note} | ${tag}` : tag;
+      } else {
+        open = {
+          id: db.nextIds.activity++,
+          user_id: user.id,
+          activity_type: 'other',
+          task_id: null,
+          task_title: null,
+          note: `[Close Work] ${note}`,
+          call_count: 0,
+          email_count: 0,
+          started_at: ts,
+          ended_at: ts,
+          duration_seconds: 0,
+        };
+        db.activity_sessions.unshift(open);
       }
       db.tasks.forEach((t) => {
         if (t.assignee_id === user.id && t.active_started_at) {
@@ -1008,11 +1023,19 @@ window.API = (() => {
             proof_files: allAtts.filter((a) => a.activity_session_id === s.id),
           };
         });
-      rep.attachments = allAtts;
+      const dayAtts = allAtts.filter((a) => {
+        if (dateOf(a.created_at) === rm[1]) return true;
+        if (a.task_id) {
+          const tk = db.tasks.find((t) => t.id === a.task_id);
+          return tk && (dateOf(tk.created_at) === rm[1] || tk.status !== 'completed');
+        }
+        return false;
+      });
+      rep.attachments = dayAtts;
       rep.activity_sessions = daySessions;
       rep.tasks = rep.tasks.map((t) => ({
         ...t,
-        proof_files: allAtts.filter((a) => a.task_id === t.id),
+        proof_files: dayAtts.filter((a) => a.task_id === t.id),
         stop_notes: db.task_logs.filter((l) => l.task_id === t.id && (isAdmin ? ['status_changed', 'updated', 'comment', 'admin_note'] : ['status_changed', 'updated', 'comment']).includes(l.action) && String(l.note || '').trim()).slice(-10).reverse(),
       }));
       const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
@@ -1020,7 +1043,7 @@ window.API = (() => {
         rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
         rep.tasks = rep.tasks.filter((t) => t.assignee_id === filterUid);
         rep.activity_sessions = daySessions.filter((s) => s.user_id === filterUid);
-        rep.attachments = allAtts.filter((a) => a.uploaded_by === filterUid || a.assignee_id === filterUid);
+        rep.attachments = dayAtts.filter((a) => a.uploaded_by === filterUid || a.assignee_id === filterUid);
         const sb = rep.staff_breakdown[0];
         if (sb) {
           rep.stats = { ...rep.stats, total: sb.assigned, completed: sb.completed, in_process: sb.in_process, overdue: sb.overdue, assigned_minutes: sb.assigned_minutes, actual_minutes: sb.actual_minutes, completion_rate: sb.completion_rate };
