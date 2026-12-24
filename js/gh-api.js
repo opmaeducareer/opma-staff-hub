@@ -789,18 +789,32 @@ window.API = (() => {
       const oldStatus = t.status;
       const ns = body.status;
       const note = String(body.note || '').trim();
+      const isStartingAnother = (ns === 'started' || ns === 'in_process');
+      const otherRunning = isStartingAnother
+        ? db.tasks.filter((x) => x.assignee_id === user.id && x.active_started_at && x.id !== t.id)
+        : [];
       const requiresNote = (
         ns === 'paused' ||
         ns === 'completed' ||
         ns === 'pending' ||
-        (oldStatus !== 'pending' && oldStatus !== ns)
+        (oldStatus !== 'pending' && oldStatus !== ns) ||
+        otherRunning.length > 0
       );
       if (requiresNote && !note) {
-        throw new Error('Please add a note before stopping or changing this task.');
+        throw new Error('Please add a note before stopping or switching tasks.');
       }
       const nowMs = Date.now();
+      const ts = nowIso();
+      for (const prev of otherRunning) {
+        prev.actual_seconds += Math.max(0, Math.floor((nowMs - prev.active_started_at) / 1000));
+        prev.active_started_at = null;
+        prev.status = 'paused';
+        prev.updated_at = ts;
+        prev.completion_notes = prev.completion_notes ? `${prev.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
+        db.task_logs.push({ id: db.nextIds.log++, task_id: prev.id, user_id: user.id, action: 'status_changed', old_value: 'in_process', new_value: 'paused', note, created_at: ts });
+      }
       if (ns === 'started' || ns === 'in_process') {
-        if (!t.started_at) t.started_at = nowIso();
+        if (!t.started_at) t.started_at = ts;
         if (!t.active_started_at) t.active_started_at = nowMs;
         if (oldStatus !== 'pending' && oldStatus !== ns && note) {
           const label = ns === 'in_process' ? 'In Process' : 'Started';
@@ -812,7 +826,7 @@ window.API = (() => {
           t.active_started_at = null;
         }
         if (ns === 'completed') {
-          t.completed_at = nowIso();
+          t.completed_at = ts;
           if (note) t.completion_notes = note;
         } else if (ns === 'paused' && note) {
           t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
@@ -822,10 +836,10 @@ window.API = (() => {
         }
       }
       t.status = ns;
-      t.updated_at = nowIso();
-      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', old_value: oldStatus, new_value: ns, note: note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
+      t.updated_at = ts;
+      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status_changed', old_value: oldStatus, new_value: ns, note: note || `Marked ${ns.replace('_', ' ')}`, created_at: ts });
       saveDB(db);
-      return { task: enrichTask(db, t, true) };
+      return { task: enrichTask(db, t, true), paused_previous: otherRunning.map((x) => x.id) };
     }
 
     const tm = p.match(/^\/api\/tasks\/(\d+)$/);
@@ -881,6 +895,29 @@ window.API = (() => {
       db.task_logs.push({ id: db.nextIds.log++, task_id: Number(cm[1]), user_id: user.id, action: body.silent ? 'admin_note' : 'comment', note: String(body.note || ''), created_at: nowIso() });
       saveDB(db);
       return { ok: true };
+    }
+
+    if (method === 'POST' && p === '/api/activity/attachments') {
+      if (!db.attachments) db.attachments = [];
+      if (!db.nextIds.attachment) db.nextIds.attachment = 1;
+      const sz = Number(body.size_bytes || 0);
+      if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
+      const att = {
+        id: db.nextIds.attachment++,
+        task_id: null,
+        activity_session_id: body.activity_session_id ? Number(body.activity_session_id) : null,
+        uploaded_by: user.id,
+        uploader_name: user.name,
+        original_name: String(body.name || 'file'),
+        mime_type: String(body.mime_type || 'application/octet-stream'),
+        size_bytes: sz,
+        data_url: String(body.data_base64 || ''),
+        kind: 'activity',
+        created_at: nowIso(),
+      };
+      db.attachments.unshift(att);
+      saveDB(db);
+      return { attachment: att };
     }
 
     const attAdd = p.match(/^\/api\/tasks\/(\d+)\/attachments$/);
@@ -941,8 +978,13 @@ window.API = (() => {
     if (method === 'GET' && rm) {
       const rep = buildReport(db, rm[1]);
       const allAtts = (db.attachments || []).map((a) => {
-        const tk = db.tasks.find((t) => t.id === a.task_id);
-        return { ...a, task_title: tk ? tk.title : '', assignee_id: tk ? tk.assignee_id : null };
+        const tk = a.task_id ? db.tasks.find((t) => t.id === a.task_id) : null;
+        return {
+          ...a,
+          task_title: tk ? tk.title : 'General Work',
+          assignee_id: tk ? tk.assignee_id : a.uploaded_by,
+          kind: a.kind || (a.task_id ? 'task' : 'activity'),
+        };
       });
       rep.attachments = allAtts;
       rep.tasks = rep.tasks.map((t) => ({
