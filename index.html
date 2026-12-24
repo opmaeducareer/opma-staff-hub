@@ -196,19 +196,22 @@
       <!-- LIVE OPMA.in ACTIVITY BAR -->
       <div class="activity-bar no-print" id="activity-bar">
         <div class="activity-bar-left">
-          <span class="activity-label">My Live Status:</span>
+          <span class="activity-label">Start Work:</span>
+          <select id="act-task-select" title="Select from your added tasks" style="width:auto;min-width:190px;max-width:260px;padding:5px 8px;font-size:12px;">
+            <option value="">General work (no task)</option>
+          </select>
           <div class="activity-btns">
             <button class="act-btn act-calling" data-act="calling">📞 Calling</button>
             <button class="act-btn act-email" data-act="email">✉️ Email</button>
             <button class="act-btn act-other" data-act="other">📋 Other Work</button>
             <button class="act-btn act-break" data-act="break">☕ Break</button>
-            <button class="act-btn act-stop" data-act="stop">⏹ Stop</button>
           </div>
         </div>
         <div class="activity-bar-right">
           <button class="btn btn-xs btn-soft" id="act-add-call" title="Log 1 completed call">📞 +1 Call</button>
           <button class="btn btn-xs btn-soft" id="act-add-email" title="Log 1 sent email">✉️ +1 Email</button>
-          <span class="timer-pill" id="act-live-timer">Idle · 00:00:00</span>
+          <span class="timer-pill" id="act-live-timer">Idle</span>
+          <button class="btn btn-xs btn-danger" id="act-close-work" title="Close current work &amp; pause running task timers">■ Close Work</button>
         </div>
       </div>
 
