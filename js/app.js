@@ -1048,7 +1048,7 @@
                       <tr class="clickable" data-open-task="${t.id}">
                         <td class="task-title-cell">
                           <strong>${t.is_overdue ? '<span class="badge badge-overdue">OVERDUE</span> ' : ''}${esc(t.title)}</strong>
-                          <span>${prioBadge(t.priority)} · Due ${fmtDateTime(t.due_at)}${t.subtask_total ? ` · ✓ ${t.subtask_done}/${t.subtask_total}` : ''}</span>
+                          <span>${prioBadge(t.priority)} · Due ${fmtDateTime(t.due_at)}${t.subtask_total ? ` · ✓ ${t.subtask_done}/${t.subtask_total}` : ''}${t.attachment_count ? ` · 📎 ${t.attachment_count}` : ''}</span>
                         </td>
                         ${isAdmin ? `<td><div class="row"><span class="avatar sm" style="background:${esc(t.assignee_color)}">${initials(t.assignee_name)}</span><span>${esc(t.assignee_name)}</span></div></td>` : ''}
                         <td><div class="stack-sm" style="gap:4px;align-items:flex-start;">${statusBadge(t.status)}${timerPillHtml(t)}</div></td>
@@ -1296,7 +1296,7 @@
                   <div class="between">${prioBadge(t.priority)}${t.is_overdue ? '<span class="badge badge-overdue">OVERDUE</span>' : `<span class="soft" style="font-size:11px;">${esc(t.category)}</span>`}</div>
                   <h4>${esc(t.title)}</h4>
                   <div class="between" style="font-size:12px;">
-                    <div class="row" style="gap:6px;"><span class="avatar sm" style="background:${esc(t.assignee_color)}">${initials(t.assignee_name)}</span><span>${esc(t.assignee_name.split(' ')[0])}</span></div>
+                    <div class="row" style="gap:6px;"><span class="avatar sm" style="background:${esc(t.assignee_color)}">${initials(t.assignee_name)}</span><span>${esc(t.assignee_name.split(' ')[0])}</span>${t.attachment_count ? `<span class="badge status-started" style="font-size:10px;padding:1px 6px;">📎 ${t.attachment_count}</span>` : ''}</div>
                     <span class="muted">${fmtDateTime(t.due_at)}</span>
                   </div>
                   ${timerPillHtml(t)}
@@ -2071,6 +2071,11 @@
         <div class="field"><label>Due Date &amp; Time</label><input id="t-due" type="datetime-local" value="${toDatetimeLocalValue(defDue)}" /></div>
         ${!existing ? `
           <div class="field"><label>Subtasks Checklist (one per line, optional)</label><textarea id="t-subs" placeholder="Review source data&#10;Complete main action&#10;Send update summary">${esc(subtasksText)}</textarea></div>
+          <div class="field">
+            <label>📎 Attach Related Documents for Employee (Optional — PDF, Images, Word, Excel, multiple allowed)</label>
+            <input id="t-assign-files" type="file" multiple />
+            <div class="soft" style="font-size:11.5px;margin-top:3px;">Attached files are sent straight to the assigned employee with the task.</div>
+          </div>
         ` : `
           <div class="field"><label>Reason / Change Note <span style="color:var(--rose);">* (Required when changing task)</span></label><textarea id="t-change-note" required placeholder="Explain what you changed and why..."></textarea></div>
           <div class="field"><label>📎 Attach Proof / Related Documents (Optional — PDF, Images, Word, Excel)</label><input id="t-proof-files" type="file" multiple /></div>
@@ -2167,8 +2172,16 @@
           await API.patch(`/api/tasks/${existing.id}`, payload);
           toast(`Task updated${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
         } else {
-          await API.post('/api/tasks', payload);
-          toast('Task assigned & staff notified!', 'success');
+          const submitBtn = document.querySelector('#task-form button[type="submit"]');
+          if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Assigning...'; }
+          const created = await API.post('/api/tasks', payload);
+          const assignFiles = document.getElementById('t-assign-files')?.files;
+          let uploadedCount = 0;
+          if (assignFiles && assignFiles.length > 0 && created?.task?.id) {
+            if (submitBtn) submitBtn.textContent = 'Uploading documents...';
+            uploadedCount = await uploadFilesToTask(created.task.id, assignFiles);
+          }
+          toast(`Task assigned & staff notified${uploadedCount ? ` + ${uploadedCount} document(s) sent` : ''}!`, 'success');
         }
         closeModal();
         renderView(false);
