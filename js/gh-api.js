@@ -3,18 +3,25 @@
 // OPMA.in Staff Hub — Standalone GitHub Pages Client-Side Backend + Optional Private GitHub Sync
 // NOTE: Runs 100% in the browser on GitHub Pages (zero secrets embedded in public code).
 window.API = (() => {
-  const STORE_KEY = 'opma_hub_state_v2';
+  const STORE_KEY = 'opma_hub_state_v3';
   const SESSION_KEY = 'opma_hub_session_user_id';
   const GH_CFG_KEY = 'opma_hub_gh_sync_cfg';
+  const HASH_SALT = 'opma2027:';
 
+  async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Passwords are stored hashed (never plain text in public source)
   const DEFAULT_EMPLOYEES = [
-    { id: 1, name: 'Vijay', email: 'vijay@opma.in', pw: 'vijay@2027', role: 'admin', department: 'HR & Admin', job_title: 'HR & Admin', avatar_color: '#4f46e5', is_active: true },
-    { id: 2, name: 'Mayank', email: 'mayank@opma.in', pw: 'mayank@2027', role: 'staff', department: 'Operations', job_title: 'Executive', avatar_color: '#0ea5e9', is_active: true },
-    { id: 3, name: 'Anish', email: 'anish@opma.in', pw: 'anish@2027', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#0d9488', is_active: true },
-    { id: 4, name: 'Vivek', email: 'vivek@opma.in', pw: 'vivek@2027', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#2563eb', is_active: true },
-    { id: 5, name: 'Dhiren', email: 'dhiren@opma.in', pw: 'dhiren@2027', role: 'staff', department: 'Accounts & Back Process', job_title: 'Accountant & Back Process', avatar_color: '#d97706', is_active: true },
-    { id: 6, name: 'Riya', email: 'riya@opma.in', pw: 'riya@2027', role: 'staff', department: 'Design', job_title: 'Designer', avatar_color: '#db2777', is_active: true },
-    { id: 7, name: 'Janvi', email: 'janvi@opma.in', pw: 'janvi@2027', role: 'staff', department: 'Digital Marketing', job_title: 'Digital Marketing, Telecaller & Receptionist', avatar_color: '#7c3aed', is_active: true },
+    { id: 1, name: 'Vijay', email: 'vijay@opma.in', pwHash: 'eff3986e8dadcef3676130648abc67e09f7255e685abae610faca4c6786fcb0a', role: 'admin', department: 'HR & Admin', job_title: 'HR & Admin', avatar_color: '#4f46e5', is_active: true },
+    { id: 2, name: 'Mayank', email: 'mayank@opma.in', pwHash: 'c0c8bfe095b9b6d043c2a2a52c813de84659932d1e63a85d4f24d9cff6919f9a', role: 'staff', department: 'Operations', job_title: 'Executive', avatar_color: '#0ea5e9', is_active: true },
+    { id: 3, name: 'Anish', email: 'anish@opma.in', pwHash: '789964492325b0470b140d38c7db99da81d5969fc6c314959e8f4e9b9dfd9d10', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#0d9488', is_active: true },
+    { id: 4, name: 'Vivek', email: 'vivek@opma.in', pwHash: '8932c7b4edbaa87af9e238685b39179d9a386e8cf4ba1b2256f6a41de1da691e', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#2563eb', is_active: true },
+    { id: 5, name: 'Dhiren', email: 'dhiren@opma.in', pwHash: 'f488a9778b6c70291a002b7e71acdbcba130aa124c271bda228535ad334f1806', role: 'staff', department: 'Accounts & Back Process', job_title: 'Accountant & Back Process', avatar_color: '#d97706', is_active: true },
+    { id: 6, name: 'Riya', email: 'riya@opma.in', pwHash: '27a0b603fe5fca0ca45eaa151012eb0e1567963c6a9fa00d13dd6aac063750c', role: 'staff', department: 'Design', job_title: 'Designer', avatar_color: '#db2777', is_active: true },
+    { id: 7, name: 'Janvi', email: 'janvi@opma.in', pwHash: '37057a32e537ef3978086ddb4c64cbc9a8efda70819923d0146d7abfb59dd56b', role: 'staff', department: 'Digital Marketing', job_title: 'Digital Marketing, Telecaller & Receptionist', avatar_color: '#7c3aed', is_active: true },
   ];
 
   const DEFAULT_SETTINGS = {
@@ -106,7 +113,7 @@ window.API = (() => {
 
   function sanitizeUser(u) {
     if (!u) return null;
-    const { pw, ...rest } = u;
+    const { pw, pwHash, ...rest } = u;
     return { ...rest, is_active: Boolean(u.is_active) };
   }
 
@@ -445,9 +452,22 @@ window.API = (() => {
       const email = String(body.email || '').trim().toLowerCase();
       const pw = String(body.password || '');
       const u = db.users.find((x) => x.email.toLowerCase() === email && x.is_active);
-      if (!u || u.pw !== pw) throw new Error('Invalid email or password');
+      const hashed = await sha256Hex(HASH_SALT + pw);
+      if (!u || (u.pwHash ? u.pwHash !== hashed : u.pw !== pw)) throw new Error('Invalid email or password');
       localStorage.setItem(SESSION_KEY, String(u.id));
       return { user: sanitizeUser(u) };
+    }
+
+    if (method === 'POST' && p === '/api/auth/change-password') {
+      const u = currentUser(db);
+      if (!u) throw new Error('Authentication required');
+      const curHash = await sha256Hex(HASH_SALT + String(body.current_password || ''));
+      if (u.pwHash ? u.pwHash !== curHash : u.pw !== body.current_password) throw new Error('Current password is incorrect');
+      if (String(body.new_password || '').length < 6) throw new Error('New password must be at least 6 characters');
+      u.pwHash = await sha256Hex(HASH_SALT + String(body.new_password));
+      delete u.pw;
+      saveDB(db);
+      return { ok: true };
     }
 
     if (method === 'POST' && p === '/api/auth/logout') {
@@ -618,7 +638,7 @@ window.API = (() => {
         id: db.nextIds.user++,
         name: String(body.name || '').trim(),
         email: String(body.email || '').trim().toLowerCase(),
-        pw: String(body.password || 'staff123'),
+        pwHash: await sha256Hex(HASH_SALT + String(body.password || `${String(body.name || 'user').trim().split(/\s+/)[0].toLowerCase()}@2027`)),
         role: body.role === 'admin' ? 'admin' : 'staff',
         department: String(body.department || 'Operations'),
         job_title: String(body.job_title || 'Team Member'),
@@ -645,7 +665,10 @@ window.API = (() => {
         if (body.job_title !== undefined) u.job_title = body.job_title;
         if (body.role) u.role = body.role;
         if (body.is_active !== undefined) u.is_active = Boolean(body.is_active);
-        if (body.password) u.pw = body.password;
+        if (body.password) {
+          u.pwHash = await sha256Hex(HASH_SALT + String(body.password));
+          delete u.pw;
+        }
         saveDB(db);
         return { user: sanitizeUser(u) };
       }
@@ -863,6 +886,8 @@ window.API = (() => {
         const sb = rep.staff_breakdown[0];
         if (sb) {
           rep.stats = { ...rep.stats, total: sb.assigned, completed: sb.completed, in_process: sb.in_process, overdue: sb.overdue, assigned_minutes: sb.assigned_minutes, actual_minutes: sb.actual_minutes, completion_rate: sb.completion_rate };
+          rep.summary_text = `${sb.name} (${rm[1]}): ${sb.completed}/${sb.assigned} tasks completed (${sb.completion_rate}%), ${sb.overdue} overdue. Activity — Calling: ${sb.calling_minutes || 0}m (${sb.call_count || 0} calls), Email: ${sb.email_minutes || 0}m (${sb.email_count || 0} emails), Other: ${sb.other_minutes || 0}m, Break: ${sb.break_minutes || 0}m.`;
+          rep.ai_highlights = { ...rep.ai_highlights, highlights: [rep.summary_text] };
         }
       }
       return { report: rep };
