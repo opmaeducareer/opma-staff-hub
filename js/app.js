@@ -446,9 +446,33 @@
     );
   }
 
+  function getCachedOtherRunningTask(taskId) {
+    const pools = [...(state.tasks || []), ...(state.dashboard?.active_timers || []), ...(state.dashboard?.priority_tasks || [])];
+    return pools.find((t) =>
+      t && t.id !== Number(taskId) && t.timer_running &&
+      (!state.user || t.assignee_id === state.user.id)
+    ) || null;
+  }
+
+  async function findOtherRunningTask(taskId) {
+    const cached = getCachedOtherRunningTask(taskId);
+    if (cached) return cached;
+    try {
+      const res = await API.get('/api/tasks?scope=active');
+      return (res.tasks || []).find((t) =>
+        t.id !== Number(taskId) && t.timer_running &&
+        (!state.user || t.assignee_id === state.user.id)
+      ) || null;
+    } catch {
+      return null;
+    }
+  }
+
   async function changeTaskStatus(taskId, status, currentStatus = null) {
-    if (statusChangeNeedsNote(currentStatus, status)) {
-      openStatusNoteModal(taskId, status, null, currentStatus);
+    const isStarting = status === 'started' || status === 'in_process';
+    const otherRunning = isStarting ? await findOtherRunningTask(taskId) : null;
+    if (statusChangeNeedsNote(currentStatus, status) || otherRunning) {
+      openStatusNoteModal(taskId, status, null, currentStatus, otherRunning);
       return;
     }
     try {
@@ -482,12 +506,35 @@
     return uploaded;
   }
 
-  function openStatusNoteModal(taskId, targetStatus, onDone = null, currentStatus = null) {
+  async function uploadFilesToActivity(sessionId, fileList) {
+    const files = Array.from(fileList || []);
+    let uploaded = 0;
+    for (const f of files) {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(f);
+      });
+      await API.post('/api/activity/attachments', {
+        activity_session_id: sessionId || null,
+        name: f.name,
+        mime_type: f.type || 'application/octet-stream',
+        size_bytes: f.size,
+        data_base64: dataUrl,
+      });
+      uploaded++;
+    }
+    return uploaded;
+  }
+
+  function openStatusNoteModal(taskId, targetStatus, onDone = null, currentStatus = null, switchingFromTask = null) {
     const isComplete = targetStatus === 'completed';
     const isPause = targetStatus === 'paused';
     const isReopen = currentStatus === 'completed' && !isComplete;
     const isResume = currentStatus === 'paused' && (targetStatus === 'in_process' || targetStatus === 'started');
     const targetLabel = (STATUS_META[targetStatus] && STATUS_META[targetStatus].label) || targetStatus;
+    const proofTaskId = switchingFromTask ? switchingFromTask.id : taskId;
 
     let heading = `↻ Change Task to ${targetLabel} — Add Note & Proof`;
     let btnLabel = `Save Note & Move to ${targetLabel}`;
@@ -495,7 +542,12 @@
     let placeholder = `Explain what you did and why you are changing this task to ${targetLabel}.`;
     let doneToast = `Task updated to ${targetLabel}`;
 
-    if (isComplete) {
+    if (switchingFromTask) {
+      heading = '↻ Switch Task — Add Note & Upload Document';
+      btnLabel = `Save Note & Switch to ${targetLabel}`;
+      placeholder = `Explain what you finished on "${switchingFromTask.title}" and why you are switching to Task #${taskId}.`;
+      doneToast = `Paused #${switchingFromTask.id} & switched to #${taskId}`;
+    } else if (isComplete) {
       heading = '✓ Complete Task — Add Note & Proof';
       btnLabel = '✓ Save Note & Complete Task';
       btnCls = 'btn-emerald';
@@ -525,12 +577,13 @@
         <button class="icon-btn" id="m-close">&times;</button>
       </div>
       <form id="status-note-form" class="stack-md">
+        ${switchingFromTask ? `<div style="padding:9px 12px;border-radius:9px;background:var(--surface-2);font-size:12.5px;"><strong>Stopping:</strong> #${switchingFromTask.id} ${esc(switchingFromTask.title)}<br/><strong>Switching to:</strong> Task #${taskId} (${esc(targetLabel)})</div>` : ''}
         <div class="field">
           <label>Work Note / Reason <span style="color:var(--rose);">* (Required)</span></label>
-          <textarea id="sn-note" required placeholder="${placeholder}"></textarea>
+          <textarea id="sn-note" required placeholder="${esc(placeholder)}"></textarea>
         </div>
         <div class="field">
-          <label>📎 Attach Proof / Documents (Optional — PDF, Images, Screenshots, Word, Excel, multiple allowed)</label>
+          <label>📎 Upload Relevant Document / Proof for Task #${proofTaskId} (Optional — PDF, Images, Screenshots, Word, Excel)</label>
           <input id="sn-files" type="file" multiple />
         </div>
         <div id="sn-error" class="form-error hidden"></div>
@@ -548,7 +601,7 @@
       const errBox = document.getElementById('sn-error');
       const submitBtn = document.getElementById('sn-submit');
       if (!note) {
-        errBox.textContent = 'Please enter a note describing what you did or why you are changing this task.';
+        errBox.textContent = 'Please enter a note describing what you did or why you are changing/switching this task.';
         errBox.classList.remove('hidden');
         return;
       }
@@ -559,11 +612,11 @@
         const files = document.getElementById('sn-files').files;
         let uploadedCount = 0;
         if (files && files.length > 0) {
-          uploadedCount = await uploadFilesToTask(taskId, files);
+          uploadedCount = await uploadFilesToTask(proofTaskId, files);
         }
         await API.post(`/api/tasks/${taskId}/status`, { status: targetStatus, note });
         closeModal();
-        toast(`${doneToast}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
+        toast(`${doneToast}${uploadedCount ? ` + ${uploadedCount} document(s) uploaded` : ''}!`, 'success');
         if (onDone) await onDone();
         else await renderView(false);
       } catch (err) {
@@ -599,12 +652,10 @@
           <label>${cur ? 'Note for stopping / changing work' : (activityType === 'break' ? 'Break reason / note' : 'Work note')} <span style="color:var(--rose);">* (Required)</span></label>
           <textarea id="as-note" required placeholder="${activityType === 'break' ? 'e.g., Completed 12 calls, taking 15 min tea/lunch break...' : 'Explain what you finished on the previous task/activity and what you are switching to...'}"></textarea>
         </div>
-        ${proofTaskId ? `
-          <div class="field">
-            <label>📎 Attach Proof / Documents to Task #${proofTaskId} (Optional — PDF, Images, Word, Excel)</label>
-            <input id="as-files" type="file" multiple />
-          </div>
-        ` : `<div class="muted" style="font-size:12px;">Proof upload is optional. Tip: select a task in the top bar if you want to attach proof files.</div>`}
+        <div class="field">
+          <label>📎 Upload Relevant Document / Proof${proofTaskId ? ` (Task #${proofTaskId})` : ''} (Optional — PDF, Images, Word, Excel)</label>
+          <input id="as-files" type="file" multiple />
+        </div>
         <div id="as-error" class="form-error hidden"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="m-cancel">Cancel</button>
@@ -630,22 +681,27 @@
       try {
         const filesEl = document.getElementById('as-files');
         let uploadedCount = 0;
-        if (proofTaskId && filesEl && filesEl.files.length > 0) {
-          uploadedCount = await uploadFilesToTask(proofTaskId, filesEl.files);
-        }
+        const prevSessionId = cur?.id || null;
         const res = await API.post('/api/activity/switch', {
           activity_type: activityType,
           note,
           stop_note: note,
           task_id: activityType === 'break' ? null : taskId,
         });
+        if (filesEl && filesEl.files.length > 0) {
+          if (proofTaskId) {
+            uploadedCount = await uploadFilesToTask(proofTaskId, filesEl.files);
+          } else {
+            uploadedCount = await uploadFilesToActivity(prevSessionId || res.stopped?.id || res.active?.id || null, filesEl.files);
+          }
+        }
         state.myActivity = res.active || null;
         renderActivityBar();
         closeModal();
         const msg = res.active?.task_title
           ? `Switched to ${nextMeta.icon} ${nextMeta.label} on "${res.active.task_title}"`
           : `Switched to ${nextMeta.icon} ${nextMeta.label}`;
-        toast(`${msg}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
+        toast(`${msg}${uploadedCount ? ` + ${uploadedCount} document(s) uploaded` : ''}!`, 'success');
         refreshActivityTaskDropdown();
         if (state.view === 'dashboard' || state.view === 'tasks' || state.view === 'reports') renderView(false);
       } catch (err) {
@@ -669,12 +725,10 @@
           <label>Work Summary Note <span style="color:var(--rose);">* (Required — sent to Vijay's Daily Report)</span></label>
           <textarea id="cw-note" required placeholder="Describe what work you finished today (calls made, emails sent, follow-ups, pending items)..."></textarea>
         </div>
-        ${linkedTaskId ? `
-          <div class="field">
-            <label>📎 Upload Proof / Documents to Linked Task #${linkedTaskId} (optional)</label>
-            <input id="cw-files" type="file" multiple />
-          </div>
-        ` : `<div class="muted" style="font-size:12px;">Tip: select a task in the top bar before starting work to attach proof documents when closing.</div>`}
+        <div class="field">
+          <label>📎 Upload Relevant Document / Proof${linkedTaskId ? ` (Task #${linkedTaskId})` : ''} (Optional — PDF, Images, Word, Excel)</label>
+          <input id="cw-files" type="file" multiple />
+        </div>
         <div id="cw-error" class="form-error hidden"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="m-cancel">Cancel</button>
@@ -697,8 +751,14 @@
       btn.disabled = true; btn.textContent = 'Closing...';
       try {
         const filesEl = document.getElementById('cw-files');
-        if (linkedTaskId && filesEl && filesEl.files.length > 0) {
-          await uploadFilesToTask(linkedTaskId, filesEl.files);
+        const prevSessionId = state.myActivity?.id || null;
+        let uploadedCount = 0;
+        if (filesEl && filesEl.files.length > 0) {
+          if (linkedTaskId) {
+            uploadedCount = await uploadFilesToTask(linkedTaskId, filesEl.files);
+          } else {
+            uploadedCount = await uploadFilesToActivity(prevSessionId, filesEl.files);
+          }
         }
         const res = await API.post('/api/activity/close-work', { note });
         state.myActivity = null;
@@ -710,7 +770,7 @@
             <button class="icon-btn" id="m-close">&times;</button>
           </div>
           <div class="stack-md">
-            <div style="padding:10px 12px;border-radius:9px;background:var(--emerald-soft);color:var(--emerald);font-size:13px;"><strong>Saved Note:</strong> ${esc(note)}</div>
+            <div style="padding:10px 12px;border-radius:9px;background:var(--emerald-soft);color:var(--emerald);font-size:13px;"><strong>Saved Note:</strong> ${esc(note)}${uploadedCount ? `<br/><strong>Uploaded:</strong> ${uploadedCount} document(s)` : ''}</div>
             <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);">
               <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtDurMin(Math.round((u.calling_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.call_count || 0} calls logged</span></div>
               <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtDurMin(Math.round((u.email_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.email_count || 0} emails logged</span></div>
@@ -1452,14 +1512,19 @@
           <div class="card-head"><h3>Uploaded Work Files, Documents, Images &amp; PDFs (${(report.attachments || []).length})</h3></div>
           ${(report.attachments || []).length ? `
             <div class="attach-grid">
-              ${(report.attachments || []).map((a) => `
+              ${(report.attachments || []).map((a) => {
+                const baseDl = a.kind === 'activity' ? `/api/activity-attachments/${a.id}/download` : `/api/attachments/${a.id}/download`;
+                const dlUrl = a.data_url || baseDl;
+                const thumbUrl = a.data_url || `${baseDl}?inline=1`;
+                return `
                 <div class="attach-card">
-                  ${/^image\//i.test(a.mime_type) && a.id ? `<img class="attach-thumb" src="${a.data_url || `/api/attachments/${a.id}/download?inline=1`}" alt="${esc(a.original_name)}" />` : `<div class="muted" style="font-size:20px;">📄</div>`}
+                  ${/^image\//i.test(a.mime_type) && a.id ? `<img class="attach-thumb" src="${thumbUrl}" alt="${esc(a.original_name)}" />` : `<div class="muted" style="font-size:20px;">📄</div>`}
                   <div class="attach-name">${esc(a.original_name)}</div>
-                  <div class="soft" style="font-size:11px;">${esc(a.uploader_name || 'Staff')} · ${Math.max(1, Math.round((a.size_bytes || 0) / 1024))} KB · ${esc(a.task_title || '')}</div>
-                  <a class="btn btn-xs btn-soft" href="${a.data_url || `/api/attachments/${a.id}/download`}" download="${esc(a.original_name)}" style="text-decoration:none;">⬇ Open / Download</a>
+                  <div class="soft" style="font-size:11px;">${esc(a.uploader_name || 'Staff')} · ${Math.max(1, Math.round((a.size_bytes || 0) / 1024))} KB · ${esc(a.task_title || 'General Work')}</div>
+                  <a class="btn btn-xs btn-soft" href="${dlUrl}" download="${esc(a.original_name)}" style="text-decoration:none;">⬇ Open / Download</a>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           ` : `<div class="muted" style="font-size:13px;">No files uploaded for this report view yet.</div>`}
         </div>
@@ -2020,8 +2085,10 @@
       modalBox.querySelectorAll('[data-action="status"]').forEach((btn) => {
         btn.onclick = async () => {
           const st = btn.getAttribute('data-status');
-          if (statusChangeNeedsNote(t.status, st)) {
-            return openStatusNoteModal(t.id, st, () => openTaskDetail(t.id), t.status);
+          const isStarting = st === 'started' || st === 'in_process';
+          const otherRunning = isStarting ? await findOtherRunningTask(t.id) : null;
+          if (statusChangeNeedsNote(t.status, st) || otherRunning) {
+            return openStatusNoteModal(t.id, st, () => openTaskDetail(t.id), t.status, otherRunning);
           }
           try {
             await API.post(`/api/tasks/${t.id}/status`, { status: st });
