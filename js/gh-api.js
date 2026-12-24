@@ -211,7 +211,12 @@ window.API = (() => {
     let assigned_minutes = 60;
     const hr = lower.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/);
     const mn = lower.match(/(\d+)\s*(?:m|min|mins|minute|minutes)\b/);
-    if (hr) assigned_minutes = Math.round(parseFloat(hr[1]) * 60);
+    const days = lower.match(/\b(\d+(?:\.\d+)?)\s*days?\b/);
+    if (/\b(half[\s-]?day|0\.5\s*days?)\b/.test(lower)) assigned_minutes = 240;
+    else if (/\b(full[\s-]?day|whole\s*day|entire\s*day)\b/.test(lower)) assigned_minutes = 480;
+    else if (days && !/\bin\s+$/.test(lower.slice(Math.max(0, (days.index || 0) - 6), days.index || 0))) {
+      assigned_minutes = Math.min(2880, Math.max(60, Math.round(parseFloat(days[1]) * 480)));
+    } else if (hr) assigned_minutes = Math.round(parseFloat(hr[1]) * 60);
     else if (mn) assigned_minutes = parseInt(mn[1], 10);
 
     const due = new Date();
