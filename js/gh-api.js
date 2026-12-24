@@ -1211,9 +1211,11 @@ window.API = (() => {
       };
       db.attachments.unshift(att);
       db.task_logs.push({ id: genId(), task_id: att.task_id, user_id: user.id, action: 'attachment', note: `Uploaded file: ${att.original_name}`, created_at: nowIso() });
+      const tk = db.tasks.find((t) => t.id === att.task_id);
       if (!isAdmin) {
-        const tk = db.tasks.find((t) => t.id === att.task_id);
         notifyAdmins(db, att.task_id, 'status', `File Uploaded: ${tk ? tk.title : 'Task'}`, `${user.name} uploaded ${att.original_name}.`);
+      } else if (tk && tk.assignee_id && tk.assignee_id !== user.id) {
+        addNotif(db, tk.assignee_id, att.task_id, 'assigned', `Document Attached: ${tk.title}`, `${user.name} attached "${att.original_name}" to your task.`);
       }
       saveDB(db);
       return { attachment: att };
