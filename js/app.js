@@ -121,6 +121,13 @@
     return `${h}h ${rem}m`;
   }
 
+  function fmtTaskTimeLabel(minutes) {
+    const m = Math.max(0, Math.round(Number(minutes) || 0));
+    if (m === 240) return '4h (Half Day)';
+    if (m === 480) return '8h (Full Day)';
+    return fmtDurMin(m);
+  }
+
   function fmtTimer(seconds) {
     const s = Math.max(0, Math.floor(Number(seconds) || 0));
     const h = Math.floor(s / 3600);
@@ -616,6 +623,16 @@
     `);
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
+
+    const minInp = document.getElementById('t-min');
+    const minLbl = document.getElementById('t-min-label');
+    if (minInp && minLbl) {
+      const refreshMinLbl = () => { minLbl.textContent = fmtTaskTimeLabel(Number(minInp.value) || 0); };
+      minInp.oninput = refreshMinLbl;
+      document.querySelectorAll('[data-time-preset]').forEach((b) => {
+        b.onclick = () => { minInp.value = b.getAttribute('data-time-preset'); refreshMinLbl(); };
+      });
+    }
     document.getElementById('status-note-form').onsubmit = async (e) => {
       e.preventDefault();
       const note = document.getElementById('sn-note').value.trim();
@@ -782,6 +799,16 @@
     `);
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
+
+    const minInp = document.getElementById('t-min');
+    const minLbl = document.getElementById('t-min-label');
+    if (minInp && minLbl) {
+      const refreshMinLbl = () => { minLbl.textContent = fmtTaskTimeLabel(Number(minInp.value) || 0); };
+      minInp.oninput = refreshMinLbl;
+      document.querySelectorAll('[data-time-preset]').forEach((b) => {
+        b.onclick = () => { minInp.value = b.getAttribute('data-time-preset'); refreshMinLbl(); };
+      });
+    }
     document.getElementById('close-work-form').onsubmit = async (e) => {
       e.preventDefault();
       const note = document.getElementById('cw-note').value.trim();
@@ -1419,6 +1446,16 @@
     `);
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
+
+    const minInp = document.getElementById('t-min');
+    const minLbl = document.getElementById('t-min-label');
+    if (minInp && minLbl) {
+      const refreshMinLbl = () => { minLbl.textContent = fmtTaskTimeLabel(Number(minInp.value) || 0); };
+      minInp.oninput = refreshMinLbl;
+      document.querySelectorAll('[data-time-preset]').forEach((b) => {
+        b.onclick = () => { minInp.value = b.getAttribute('data-time-preset'); refreshMinLbl(); };
+      });
+    }
     document.getElementById('user-form').onsubmit = async (e) => {
       e.preventDefault();
       const payload = {
@@ -1525,7 +1562,7 @@
                     <td class="mono" style="${s.over_break_limit ? 'color:var(--rose);font-weight:700;' : ''}">${fmtWorkDur(s.break_seconds ?? (s.break_minutes || 0) * 60)}${s.over_break_limit ? '<div style="font-size:10px;">OVER LIMIT</div>' : ''}</td>
                     <td><strong style="color:var(--emerald)">${s.completed}/${s.assigned}</strong></td>
                     <td><strong style="color:${s.overdue ? 'var(--rose)' : 'inherit'}">${s.overdue}</strong></td>
-                    <td class="mono">${fmtDurMin(s.actual_minutes)} / ${fmtDurMin(s.assigned_minutes)}</td>
+                    <td class="mono">${fmtDurMin(s.actual_minutes)} / ${fmtDurMin(s.assigned_minutes)}${s.assigned_minutes === 240 ? '<div class="soft" style="font-size:10px;">Half Day</div>' : (s.assigned_minutes === 480 ? '<div class="soft" style="font-size:10px;">Full Day</div>' : '')}</td>
                     <td>
                       <div class="row" style="min-width:90px;">
                         <div class="progress emerald flex-1"><span style="width:${s.completion_rate}%"></span></div>
@@ -1586,7 +1623,7 @@
                     <td>${esc(t.assignee_name)}</td>
                     <td>${statusBadge(t.status)}</td>
                     <td>${prioBadge(t.priority)}</td>
-                    <td class="mono">${fmtDurMin(t.assigned_minutes)} / ${fmtDurMin(t.actual_minutes)}</td>
+                    <td class="mono">${fmtDurMin(t.assigned_minutes)}${t.assigned_minutes === 240 ? '<div class="soft" style="font-size:10px;">Half Day</div>' : (t.assigned_minutes === 480 ? '<div class="soft" style="font-size:10px;">Full Day</div>' : '')} / ${fmtDurMin(t.actual_minutes)}</td>
                     <td class="muted" style="max-width:320px;">
                       ${baseNotes ? `<div style="white-space:pre-line;font-size:12px;">${esc(baseNotes)}</div>` : ''}
                       ${extraNotes.length ? `
@@ -1970,7 +2007,16 @@
               ${['low', 'medium', 'high', 'urgent'].map((p) => `<option value="${p}" ${(aiPrefill?.priority ?? existing?.priority ?? 'medium') === p ? 'selected' : ''}>${p.toUpperCase()}</option>`).join('')}
             </select>
           </div>
-          <div class="field"><label>Assigned Time (minutes)</label><input id="t-min" type="number" min="5" max="2880" value="${esc(aiPrefill?.assigned_minutes ?? existing?.assigned_minutes ?? 60)}" /></div>
+          <div class="field">
+            <label>Task Time (minutes) <span id="t-min-label" class="soft" style="font-weight:500;">${esc(fmtTaskTimeLabel(aiPrefill?.assigned_minutes ?? existing?.assigned_minutes ?? 60))}</span></label>
+            <input id="t-min" type="number" min="5" max="2880" value="${esc(aiPrefill?.assigned_minutes ?? existing?.assigned_minutes ?? 60)}" />
+            <div class="row-wrap" style="gap:4px;margin-top:5px;">
+              <button type="button" class="btn btn-xs" data-time-preset="60">1h</button>
+              <button type="button" class="btn btn-xs" data-time-preset="120">2h</button>
+              <button type="button" class="btn btn-xs btn-soft" data-time-preset="240">Half Day (4h)</button>
+              <button type="button" class="btn btn-xs btn-soft" data-time-preset="480">Full Day (8h)</button>
+            </div>
+          </div>
           <div class="field">
             <label>Recurring Schedule</label>
             <select id="t-rec">
@@ -1995,6 +2041,16 @@
 
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
+
+    const minInp = document.getElementById('t-min');
+    const minLbl = document.getElementById('t-min-label');
+    if (minInp && minLbl) {
+      const refreshMinLbl = () => { minLbl.textContent = fmtTaskTimeLabel(Number(minInp.value) || 0); };
+      minInp.oninput = refreshMinLbl;
+      document.querySelectorAll('[data-time-preset]').forEach((b) => {
+        b.onclick = () => { minInp.value = b.getAttribute('data-time-preset'); refreshMinLbl(); };
+      });
+    }
 
     const autoPickBtn = document.getElementById('t-auto-assign');
     if (autoPickBtn) {
