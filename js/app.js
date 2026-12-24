@@ -431,8 +431,8 @@
   }
 
   async function changeTaskStatus(taskId, status) {
-    if (status === 'completed') {
-      openCompleteModal(taskId);
+    if (status === 'completed' || status === 'paused') {
+      openStatusNoteModal(taskId, status);
       return;
     }
     try {
@@ -445,35 +445,160 @@
     }
   }
 
-  function openCompleteModal(taskId) {
+  async function uploadFilesToTask(taskId, fileList) {
+    const files = Array.from(fileList || []);
+    let uploaded = 0;
+    for (const f of files) {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(f);
+      });
+      await API.post(`/api/tasks/${taskId}/attachments`, {
+        name: f.name,
+        mime_type: f.type || 'application/octet-stream',
+        size_bytes: f.size,
+        data_base64: dataUrl,
+      });
+      uploaded++;
+    }
+    return uploaded;
+  }
+
+  function openStatusNoteModal(taskId, targetStatus, onDone = null) {
+    const isComplete = targetStatus === 'completed';
+    const heading = isComplete ? '✓ Complete Task — Add Note & Proof' : '⏸ Stop / Pause Task — Add Note & Proof';
+    const btnLabel = isComplete ? '✓ Save Note, Upload Proof & Complete' : '⏸ Save Note, Upload Proof & Stop';
+    const btnCls = isComplete ? 'btn-emerald' : 'btn-amber';
+
     openModal(`
       <div class="modal-head">
-        <h2>Complete Task</h2>
+        <h2>${heading}</h2>
         <button class="icon-btn" id="m-close">&times;</button>
       </div>
-      <form id="complete-form" class="stack-md">
+      <form id="status-note-form" class="stack-md">
         <div class="field">
-          <label>Completion Notes / Summary (included in daily report)</label>
-          <textarea id="complete-note" placeholder="e.g., Finished all follow-ups and emailed final quotation to client."></textarea>
+          <label>Work Note / Summary <span style="color:var(--rose);">* (Required — shown in Vijay's report)</span></label>
+          <textarea id="sn-note" required placeholder="${isComplete ? 'Explain what you completed, call/email outcomes, client response, etc.' : 'Explain what progress you made and why you are stopping/pausing this task.'}"></textarea>
         </div>
+        <div class="field">
+          <label>📎 Attach Proof / Related Documents (PDF, Images, Screenshots, Word, Excel — optional, multiple allowed)</label>
+          <input id="sn-files" type="file" multiple />
+        </div>
+        <div id="sn-error" class="form-error hidden"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="m-cancel">Cancel</button>
-          <button type="submit" class="btn btn-emerald">✓ Mark Completed &amp; Stop Timer</button>
+          <button type="submit" class="btn ${btnCls}" id="sn-submit">${btnLabel}</button>
         </div>
       </form>
     `);
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
-    document.getElementById('complete-form').onsubmit = async (e) => {
+    document.getElementById('status-note-form').onsubmit = async (e) => {
       e.preventDefault();
+      const note = document.getElementById('sn-note').value.trim();
+      const errBox = document.getElementById('sn-error');
+      const submitBtn = document.getElementById('sn-submit');
+      if (!note) {
+        errBox.textContent = 'Please enter a work note describing what you did.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      errBox.classList.add('hidden');
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving...';
       try {
-        const note = document.getElementById('complete-note').value.trim();
-        await API.post(`/api/tasks/${taskId}/status`, { status: 'completed', note });
+        const files = document.getElementById('sn-files').files;
+        let uploadedCount = 0;
+        if (files && files.length > 0) {
+          uploadedCount = await uploadFilesToTask(taskId, files);
+        }
+        await API.post(`/api/tasks/${taskId}/status`, { status: targetStatus, note });
         closeModal();
-        toast('Task completed & timer saved!', 'success');
-        await renderView(false);
+        toast(`${isComplete ? 'Task completed' : 'Task stopped/paused'}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
+        if (onDone) await onDone();
+        else await renderView(false);
       } catch (err) {
-        toast(err.message, 'error');
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = btnLabel;
+      }
+    };
+  }
+
+  function openCloseWorkModal() {
+    const linkedTaskId = state.myActivity?.task_id || Number(document.getElementById('act-task-select')?.value || 0) || null;
+    openModal(`
+      <div class="modal-head">
+        <h2>■ Close Work — Shift Summary &amp; Proof</h2>
+        <button class="icon-btn" id="m-close">&times;</button>
+      </div>
+      <form id="close-work-form" class="stack-md">
+        <div class="field">
+          <label>Work Summary Note <span style="color:var(--rose);">* (Required — sent to Vijay's Daily Report)</span></label>
+          <textarea id="cw-note" required placeholder="Describe what work you finished today (calls made, emails sent, follow-ups, pending items)..."></textarea>
+        </div>
+        ${linkedTaskId ? `
+          <div class="field">
+            <label>📎 Upload Proof / Documents to Linked Task #${linkedTaskId} (optional)</label>
+            <input id="cw-files" type="file" multiple />
+          </div>
+        ` : `<div class="muted" style="font-size:12px;">Tip: select a task in the top bar before starting work to attach proof documents when closing.</div>`}
+        <div id="cw-error" class="form-error hidden"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="m-cancel">Cancel</button>
+          <button type="submit" class="btn btn-danger" id="cw-submit">■ Save Note &amp; Close Work</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('m-close').onclick = closeModal;
+    document.getElementById('m-cancel').onclick = closeModal;
+    document.getElementById('close-work-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const note = document.getElementById('cw-note').value.trim();
+      const errBox = document.getElementById('cw-error');
+      if (!note) {
+        errBox.textContent = 'Please add your work summary note before closing.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      const btn = document.getElementById('cw-submit');
+      btn.disabled = true; btn.textContent = 'Closing...';
+      try {
+        const filesEl = document.getElementById('cw-files');
+        if (linkedTaskId && filesEl && filesEl.files.length > 0) {
+          await uploadFilesToTask(linkedTaskId, filesEl.files);
+        }
+        const res = await API.post('/api/activity/close-work', { note });
+        state.myActivity = null;
+        renderActivityBar();
+        const u = res.today_user || {};
+        openModal(`
+          <div class="modal-head">
+            <h2>■ Work Closed Summary</h2>
+            <button class="icon-btn" id="m-close">&times;</button>
+          </div>
+          <div class="stack-md">
+            <div style="padding:10px 12px;border-radius:9px;background:var(--emerald-soft);color:var(--emerald);font-size:13px;"><strong>Saved Note:</strong> ${esc(note)}</div>
+            <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);">
+              <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtDurMin(Math.round((u.calling_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.call_count || 0} calls logged</span></div>
+              <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtDurMin(Math.round((u.email_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.email_count || 0} emails logged</span></div>
+              <div class="kpi-card"><span class="kpi-label">📋 Other Work</span><strong class="kpi-val">${fmtDurMin(Math.round((u.other_seconds || 0) / 60))}</strong></div>
+              <div class="kpi-card kpi-amber"><span class="kpi-label">☕ Break</span><strong class="kpi-val">${fmtDurMin(Math.round((u.break_seconds || 0) / 60))}</strong></div>
+            </div>
+            <div class="modal-foot"><button class="btn btn-primary" id="m-done">Done</button></div>
+          </div>
+        `);
+        document.getElementById('m-close').onclick = closeModal;
+        document.getElementById('m-done').onclick = closeModal;
+        refreshActivityTaskDropdown();
+        renderView(false);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        btn.disabled = false; btn.textContent = '■ Save Note & Close Work';
       }
     };
   }
@@ -1166,7 +1291,7 @@
           <div class="card-head"><h3>Task Log (${report.tasks.length})</h3></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Task</th><th>Assignee</th><th>Status</th><th>Priority</th><th>Est. / Actual</th><th>Completion Notes</th></tr></thead>
+              <thead><tr><th>Task</th><th>Assignee</th><th>Status</th><th>Priority</th><th>Est. / Actual</th><th>Work Notes &amp; Proof Files</th></tr></thead>
               <tbody>
                 ${report.tasks.map((t) => `
                   <tr>
@@ -1175,7 +1300,14 @@
                     <td>${statusBadge(t.status)}</td>
                     <td>${prioBadge(t.priority)}</td>
                     <td class="mono">${fmtDurMin(t.assigned_minutes)} / ${fmtDurMin(t.actual_minutes)}</td>
-                    <td class="muted">${esc(t.completion_notes || '—')}</td>
+                    <td class="muted" style="max-width:290px;">
+                      <div style="white-space:pre-line;font-size:12px;">${esc(t.completion_notes || (t.stop_notes && t.stop_notes[0]?.note) || '—')}</div>
+                      ${(t.proof_files || []).length ? `
+                        <div class="row-wrap" style="gap:4px;margin-top:5px;">
+                          ${t.proof_files.map((pf) => `<a class="badge status-started" style="text-decoration:none;font-size:10.5px;" href="${pf.data_url || `/api/attachments/${pf.id}/download`}" download="${esc(pf.original_name)}">📎 ${esc(pf.original_name.slice(0, 22))}</a>`).join('')}
+                        </div>
+                      ` : ''}
+                    </td>
                   </tr>
                 `).join('') || `<tr><td colspan="6" class="empty-state">No tasks logged for this date.</td></tr>`}
               </tbody>
@@ -1733,7 +1865,9 @@
       modalBox.querySelectorAll('[data-action="status"]').forEach((btn) => {
         btn.onclick = async () => {
           const st = btn.getAttribute('data-status');
-          if (st === 'completed') return openCompleteModal(t.id);
+          if (st === 'completed' || st === 'paused') {
+            return openStatusNoteModal(t.id, st, () => openTaskDetail(t.id));
+          }
           try {
             await API.post(`/api/tasks/${t.id}/status`, { status: st });
             toast(`Marked ${STATUS_META[st].label}`, 'success');
@@ -1957,35 +2091,7 @@
     });
     const closeWorkBtn = document.getElementById('act-close-work');
     if (closeWorkBtn) {
-      closeWorkBtn.onclick = async () => {
-        if (!confirm('Close your current work & pause any running task timers?')) return;
-        try {
-          const res = await API.post('/api/activity/close-work', {});
-          state.myActivity = null;
-          renderActivityBar();
-          const u = res.today_user || {};
-          openModal(`
-            <div class="modal-head">
-              <h2>■ Work Closed Summary</h2>
-              <button class="icon-btn" id="m-close">&times;</button>
-            </div>
-            <div class="stack-md">
-              <p class="muted" style="margin:0;">Your live activity timer and any running task timers have been stopped and saved.</p>
-              <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);">
-                <div class="kpi-card"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtDurMin(Math.round((u.calling_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.call_count || 0} calls logged</span></div>
-                <div class="kpi-card"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtDurMin(Math.round((u.email_seconds || 0) / 60))}</strong><span class="kpi-sub">${u.email_count || 0} emails logged</span></div>
-                <div class="kpi-card"><span class="kpi-label">📋 Other Work</span><strong class="kpi-val">${fmtDurMin(Math.round((u.other_seconds || 0) / 60))}</strong></div>
-                <div class="kpi-card kpi-amber"><span class="kpi-label">☕ Break</span><strong class="kpi-val">${fmtDurMin(Math.round((u.break_seconds || 0) / 60))}</strong></div>
-              </div>
-              <div class="modal-foot"><button class="btn btn-primary" id="m-done">Done</button></div>
-            </div>
-          `);
-          document.getElementById('m-close').onclick = closeModal;
-          document.getElementById('m-done').onclick = closeModal;
-          refreshActivityTaskDropdown();
-          renderView(false);
-        } catch (err) { toast(err.message, 'error'); }
-      };
+      closeWorkBtn.onclick = () => openCloseWorkModal();
     }
     document.getElementById('act-add-call').onclick = async () => {
       try {
