@@ -293,7 +293,13 @@
       try {
         const d = JSON.parse(e.data);
         if (d.user_id === state.user?.id && d.activity_type) {
-          state.myActivity = d.activity_type === 'idle' ? null : { activity_type: d.activity_type, note: d.note || '', started_at: d.started_at || new Date().toISOString() };
+          state.myActivity = d.activity_type === 'idle' ? null : {
+            ...(state.myActivity || {}),
+            activity_type: d.activity_type,
+            task_id: d.task_id || null,
+            note: d.note || '',
+            started_at: d.started_at || new Date().toISOString(),
+          };
           renderActivityBar();
         }
       } catch { /* ignore */ }
@@ -410,29 +416,39 @@
 
   function workflowButtons(t, compact = false) {
     const cls = compact ? 'btn-xs' : 'btn-sm';
+    const cur = `data-cur-status="${esc(t.status)}"`;
     const btns = [];
     if (t.status === 'pending') {
-      btns.push(`<button class="btn btn-blue ${cls}" data-action="status" data-task-id="${t.id}" data-status="started">▶ Start</button>`);
-      btns.push(`<button class="btn btn-soft ${cls}" data-action="status" data-task-id="${t.id}" data-status="in_process">⚙ In Process</button>`);
+      btns.push(`<button class="btn btn-blue ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="started">▶ Start</button>`);
+      btns.push(`<button class="btn btn-soft ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="in_process">⚙ In Process</button>`);
     } else if (t.status === 'started') {
-      btns.push(`<button class="btn btn-primary ${cls}" data-action="status" data-task-id="${t.id}" data-status="in_process">⚙ In Process</button>`);
-      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" data-status="paused">⏸ Pause</button>`);
-      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" data-status="completed">✓ Complete</button>`);
+      btns.push(`<button class="btn btn-primary ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="in_process">⚙ In Process</button>`);
+      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="paused">⏸ Pause</button>`);
+      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="completed">✓ Complete</button>`);
     } else if (t.status === 'in_process') {
-      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" data-status="paused">⏸ Pause</button>`);
-      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" data-status="completed">✓ Complete</button>`);
+      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="paused">⏸ Pause</button>`);
+      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="completed">✓ Complete</button>`);
     } else if (t.status === 'paused') {
-      btns.push(`<button class="btn btn-primary ${cls}" data-action="status" data-task-id="${t.id}" data-status="in_process">▶ Resume</button>`);
-      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" data-status="completed">✓ Complete</button>`);
+      btns.push(`<button class="btn btn-primary ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="in_process">▶ Resume</button>`);
+      btns.push(`<button class="btn btn-emerald ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="completed">✓ Complete</button>`);
     } else if (t.status === 'completed') {
-      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" data-status="in_process">↺ Reopen</button>`);
+      btns.push(`<button class="btn ${cls}" data-action="status" data-task-id="${t.id}" ${cur} data-status="in_process">↺ Reopen</button>`);
     }
     return btns.join('');
   }
 
-  async function changeTaskStatus(taskId, status) {
-    if (status === 'completed' || status === 'paused') {
-      openStatusNoteModal(taskId, status);
+  function statusChangeNeedsNote(currentStatus, targetStatus) {
+    return (
+      targetStatus === 'completed' ||
+      targetStatus === 'paused' ||
+      targetStatus === 'pending' ||
+      (Boolean(currentStatus) && currentStatus !== 'pending' && currentStatus !== targetStatus)
+    );
+  }
+
+  async function changeTaskStatus(taskId, status, currentStatus = null) {
+    if (statusChangeNeedsNote(currentStatus, status)) {
+      openStatusNoteModal(taskId, status, null, currentStatus);
       return;
     }
     try {
@@ -466,11 +482,42 @@
     return uploaded;
   }
 
-  function openStatusNoteModal(taskId, targetStatus, onDone = null) {
+  function openStatusNoteModal(taskId, targetStatus, onDone = null, currentStatus = null) {
     const isComplete = targetStatus === 'completed';
-    const heading = isComplete ? '✓ Complete Task — Add Note & Proof' : '⏸ Stop / Pause Task — Add Note & Proof';
-    const btnLabel = isComplete ? '✓ Save Note, Upload Proof & Complete' : '⏸ Save Note, Upload Proof & Stop';
-    const btnCls = isComplete ? 'btn-emerald' : 'btn-amber';
+    const isPause = targetStatus === 'paused';
+    const isReopen = currentStatus === 'completed' && !isComplete;
+    const isResume = currentStatus === 'paused' && (targetStatus === 'in_process' || targetStatus === 'started');
+    const targetLabel = (STATUS_META[targetStatus] && STATUS_META[targetStatus].label) || targetStatus;
+
+    let heading = `↻ Change Task to ${targetLabel} — Add Note & Proof`;
+    let btnLabel = `Save Note & Move to ${targetLabel}`;
+    let btnCls = 'btn-primary';
+    let placeholder = `Explain what you did and why you are changing this task to ${targetLabel}.`;
+    let doneToast = `Task updated to ${targetLabel}`;
+
+    if (isComplete) {
+      heading = '✓ Complete Task — Add Note & Proof';
+      btnLabel = '✓ Save Note & Complete Task';
+      btnCls = 'btn-emerald';
+      placeholder = 'Explain what you completed, call/email outcomes, client response, etc.';
+      doneToast = 'Task completed';
+    } else if (isPause) {
+      heading = '⏸ Stop / Pause Task — Add Note & Proof';
+      btnLabel = '⏸ Save Note & Stop Task';
+      btnCls = 'btn-amber';
+      placeholder = 'Explain what progress you made and why you are stopping/pausing this task.';
+      doneToast = 'Task stopped/paused';
+    } else if (isReopen) {
+      heading = '↺ Reopen Task — Add Note & Proof';
+      btnLabel = '↺ Save Note & Reopen Task';
+      placeholder = 'Explain why this completed task is being reopened.';
+      doneToast = 'Task reopened';
+    } else if (isResume) {
+      heading = '▶ Resume Task — Add Note & Proof';
+      btnLabel = '▶ Save Note & Resume Task';
+      placeholder = 'Briefly note what you will continue working on now.';
+      doneToast = 'Task resumed';
+    }
 
     openModal(`
       <div class="modal-head">
@@ -479,11 +526,11 @@
       </div>
       <form id="status-note-form" class="stack-md">
         <div class="field">
-          <label>Work Note / Summary <span style="color:var(--rose);">* (Required — shown in Vijay's report)</span></label>
-          <textarea id="sn-note" required placeholder="${isComplete ? 'Explain what you completed, call/email outcomes, client response, etc.' : 'Explain what progress you made and why you are stopping/pausing this task.'}"></textarea>
+          <label>Work Note / Reason <span style="color:var(--rose);">* (Required)</span></label>
+          <textarea id="sn-note" required placeholder="${placeholder}"></textarea>
         </div>
         <div class="field">
-          <label>📎 Attach Proof / Related Documents (PDF, Images, Screenshots, Word, Excel — optional, multiple allowed)</label>
+          <label>📎 Attach Proof / Documents (Optional — PDF, Images, Screenshots, Word, Excel, multiple allowed)</label>
           <input id="sn-files" type="file" multiple />
         </div>
         <div id="sn-error" class="form-error hidden"></div>
@@ -501,7 +548,7 @@
       const errBox = document.getElementById('sn-error');
       const submitBtn = document.getElementById('sn-submit');
       if (!note) {
-        errBox.textContent = 'Please enter a work note describing what you did.';
+        errBox.textContent = 'Please enter a note describing what you did or why you are changing this task.';
         errBox.classList.remove('hidden');
         return;
       }
@@ -516,7 +563,7 @@
         }
         await API.post(`/api/tasks/${taskId}/status`, { status: targetStatus, note });
         closeModal();
-        toast(`${isComplete ? 'Task completed' : 'Task stopped/paused'}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
+        toast(`${doneToast}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
         if (onDone) await onDone();
         else await renderView(false);
       } catch (err) {
@@ -524,6 +571,88 @@
         errBox.classList.remove('hidden');
         submitBtn.disabled = false;
         submitBtn.textContent = btnLabel;
+      }
+    };
+  }
+
+  function openActivitySwitchModal({ activityType, taskId, onCancel = null }) {
+    const cur = state.myActivity;
+    const curMeta = ACT_META[cur?.activity_type || 'idle'] || ACT_META.idle;
+    const nextMeta = ACT_META[activityType] || ACT_META.idle;
+    const proofTaskId = cur?.task_id || taskId || null;
+    const switchingFrom = cur ? `${curMeta.icon} ${curMeta.label}${cur.task_title ? ` (#${cur.task_id} ${cur.task_title})` : ''}` : 'Current work';
+    const switchingTo = `${nextMeta.icon} ${nextMeta.label}${taskId ? ` (Task #${taskId})` : ''}`;
+
+    const cancelAll = () => {
+      closeModal();
+      if (onCancel) onCancel();
+    };
+
+    openModal(`
+      <div class="modal-head">
+        <h2>${cur ? `Switch Work — Add Note &amp; Proof` : `${nextMeta.icon} Start ${esc(nextMeta.label)} — Add Note`}</h2>
+        <button class="icon-btn" id="m-close">&times;</button>
+      </div>
+      <form id="act-switch-form" class="stack-md">
+        ${cur ? `<div style="padding:9px 12px;border-radius:9px;background:var(--surface-2);font-size:12.5px;"><strong>Stopping:</strong> ${esc(switchingFrom)}<br/><strong>Switching to:</strong> ${esc(switchingTo)}</div>` : ''}
+        <div class="field">
+          <label>${cur ? 'Note for stopping / changing work' : (activityType === 'break' ? 'Break reason / note' : 'Work note')} <span style="color:var(--rose);">* (Required)</span></label>
+          <textarea id="as-note" required placeholder="${activityType === 'break' ? 'e.g., Completed 12 calls, taking 15 min tea/lunch break...' : 'Explain what you finished on the previous task/activity and what you are switching to...'}"></textarea>
+        </div>
+        ${proofTaskId ? `
+          <div class="field">
+            <label>📎 Attach Proof / Documents to Task #${proofTaskId} (Optional — PDF, Images, Word, Excel)</label>
+            <input id="as-files" type="file" multiple />
+          </div>
+        ` : `<div class="muted" style="font-size:12px;">Proof upload is optional. Tip: select a task in the top bar if you want to attach proof files.</div>`}
+        <div id="as-error" class="form-error hidden"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="m-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="as-submit">${cur ? 'Save Note &amp; Switch' : `Save Note &amp; Start ${esc(nextMeta.label)}`}</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('m-close').onclick = cancelAll;
+    document.getElementById('m-cancel').onclick = cancelAll;
+    document.getElementById('act-switch-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const note = document.getElementById('as-note').value.trim();
+      const errBox = document.getElementById('as-error');
+      const btn = document.getElementById('as-submit');
+      if (!note) {
+        errBox.textContent = 'Please add a note before stopping or changing your task/activity.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const filesEl = document.getElementById('as-files');
+        let uploadedCount = 0;
+        if (proofTaskId && filesEl && filesEl.files.length > 0) {
+          uploadedCount = await uploadFilesToTask(proofTaskId, filesEl.files);
+        }
+        const res = await API.post('/api/activity/switch', {
+          activity_type: activityType,
+          note,
+          stop_note: note,
+          task_id: activityType === 'break' ? null : taskId,
+        });
+        state.myActivity = res.active || null;
+        renderActivityBar();
+        closeModal();
+        const msg = res.active?.task_title
+          ? `Switched to ${nextMeta.icon} ${nextMeta.label} on "${res.active.task_title}"`
+          : `Switched to ${nextMeta.icon} ${nextMeta.label}`;
+        toast(`${msg}${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
+        refreshActivityTaskDropdown();
+        if (state.view === 'dashboard' || state.view === 'tasks' || state.view === 'reports') renderView(false);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = cur ? 'Save Note & Switch' : `Save Note & Start ${nextMeta.label}`;
       }
     };
   }
@@ -607,7 +736,11 @@
     root.querySelectorAll('[data-action="status"]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        changeTaskStatus(Number(btn.getAttribute('data-task-id')), btn.getAttribute('data-status'));
+        changeTaskStatus(
+          Number(btn.getAttribute('data-task-id')),
+          btn.getAttribute('data-status'),
+          btn.getAttribute('data-cur-status') || null
+        );
       });
     });
     root.querySelectorAll('[data-open-task]').forEach((el) => {
@@ -1674,7 +1807,11 @@
         <div class="field"><label>Due Date &amp; Time</label><input id="t-due" type="datetime-local" value="${toDatetimeLocalValue(defDue)}" /></div>
         ${!existing ? `
           <div class="field"><label>Subtasks Checklist (one per line, optional)</label><textarea id="t-subs" placeholder="Review source data&#10;Complete main action&#10;Send update summary">${esc(subtasksText)}</textarea></div>
-        ` : ''}
+        ` : `
+          <div class="field"><label>Reason / Change Note <span style="color:var(--rose);">* (Required when changing task)</span></label><textarea id="t-change-note" required placeholder="Explain what you changed and why..."></textarea></div>
+          <div class="field"><label>📎 Attach Proof / Related Documents (Optional — PDF, Images, Word, Excel)</label><input id="t-proof-files" type="file" multiple /></div>
+        `}
+        <div id="tf-error" class="form-error hidden"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="m-cancel">Cancel</button>
           <button type="submit" class="btn btn-primary">${existing ? 'Save Changes' : 'Assign & Notify Staff'}</button>
@@ -1732,11 +1869,29 @@
       if (!existing) {
         const rawSubs = document.getElementById('t-subs').value;
         payload.subtasks = rawSubs.split('\n').map((x) => x.trim()).filter(Boolean);
+      } else {
+        const changeNoteEl = document.getElementById('t-change-note');
+        const changeNote = changeNoteEl ? changeNoteEl.value.trim() : '';
+        const errBox = document.getElementById('tf-error');
+        if (!changeNote) {
+          if (errBox) {
+            errBox.textContent = 'Please add a note explaining why you are changing this task.';
+            errBox.classList.remove('hidden');
+          }
+          return;
+        }
+        if (errBox) errBox.classList.add('hidden');
+        payload.change_note = changeNote;
       }
       try {
         if (existing) {
+          const proofInput = document.getElementById('t-proof-files');
+          let uploadedCount = 0;
+          if (proofInput && proofInput.files && proofInput.files.length > 0) {
+            uploadedCount = await uploadFilesToTask(existing.id, proofInput.files);
+          }
           await API.patch(`/api/tasks/${existing.id}`, payload);
-          toast('Task updated!', 'success');
+          toast(`Task updated${uploadedCount ? ` + ${uploadedCount} proof file(s) uploaded` : ''}!`, 'success');
         } else {
           await API.post('/api/tasks', payload);
           toast('Task assigned & staff notified!', 'success');
@@ -1865,8 +2020,8 @@
       modalBox.querySelectorAll('[data-action="status"]').forEach((btn) => {
         btn.onclick = async () => {
           const st = btn.getAttribute('data-status');
-          if (st === 'completed' || st === 'paused') {
-            return openStatusNoteModal(t.id, st, () => openTaskDetail(t.id));
+          if (statusChangeNeedsNote(t.status, st)) {
+            return openStatusNoteModal(t.id, st, () => openTaskDetail(t.id), t.status);
           }
           try {
             await API.post(`/api/tasks/${t.id}/status`, { status: st });
@@ -2063,21 +2218,45 @@
     // Assign Task top button
     document.getElementById('new-task-top-btn').onclick = () => openTaskModal();
 
-    // OPMA.in Live Activity Bar buttons (supports linking to any added task + Close Work!)
+    // OPMA.in Live Activity Bar buttons (requires note + optional proof when stopping or switching!)
+    const actTaskSel = document.getElementById('act-task-select');
+    if (actTaskSel) {
+      actTaskSel.onchange = () => {
+        const cur = state.myActivity;
+        if (!cur) return;
+        const nextTaskId = actTaskSel.value ? Number(actTaskSel.value) : null;
+        const prevTaskId = cur.task_id ? Number(cur.task_id) : null;
+        if (nextTaskId === prevTaskId) return;
+        if (cur.activity_type === 'break') return;
+        openActivitySwitchModal({
+          activityType: cur.activity_type,
+          taskId: nextTaskId,
+          onCancel: () => { actTaskSel.value = prevTaskId ? String(prevTaskId) : ''; },
+        });
+      };
+    }
+
     document.querySelectorAll('#activity-bar .act-btn').forEach((btn) => {
       btn.onclick = async () => {
         const type = btn.getAttribute('data-act');
         const taskSel = document.getElementById('act-task-select');
-        const taskId = taskSel && taskSel.value ? Number(taskSel.value) : null;
-        let note = '';
-        if (type === 'break') {
-          note = prompt('Break reason (optional):', 'Tea / Lunch break') || '';
+        const taskId = type === 'break' ? null : (taskSel && taskSel.value ? Number(taskSel.value) : null);
+        const cur = state.myActivity;
+        const isSwitching = Boolean(cur && (cur.activity_type !== type || Number(cur.task_id || 0) !== Number(taskId || 0)));
+
+        if (isSwitching || type === 'break') {
+          openActivitySwitchModal({ activityType: type, taskId });
+          return;
+        }
+        if (cur && !isSwitching) {
+          toast(`Already tracking ${ACT_META[type].icon} ${ACT_META[type].label}`, 'info');
+          return;
         }
         try {
           const res = await API.post('/api/activity/switch', {
             activity_type: type,
-            note,
-            task_id: type === 'break' ? null : taskId,
+            note: '',
+            task_id: taskId,
           });
           state.myActivity = res.active || null;
           renderActivityBar();
