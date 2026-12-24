@@ -1481,20 +1481,60 @@
         </div>
 
         <div class="card">
+          <div class="card-head"><h3>Activity, Switch &amp; Close-Work Notes Log (${(report.activity_sessions || []).length})</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Staff</th><th>Mode &amp; Task</th><th>Time Window</th><th>Duration / Counts</th><th>Notes (Switch / Stop / Close)</th><th>Proof Files</th></tr></thead>
+              <tbody>
+                ${(report.activity_sessions || []).map((s) => `
+                  <tr>
+                    <td><div class="row"><span class="avatar sm" style="background:${esc(s.avatar_color || '#64748b')}">${initials(s.user_name || '?')}</span><strong>${esc(s.user_name || 'Staff')}</strong></div></td>
+                    <td>${actBadge(s.activity_type)}${s.task_title ? `<div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(s.task_title)}</div>` : `<div class="soft" style="font-size:11px;margin-top:3px;">General Work</div>`}</td>
+                    <td class="mono muted" style="font-size:11.5px;">${fmtDateTime(s.started_at)}<div class="soft">→ ${s.ended_at ? fmtDateTime(s.ended_at) : 'Active now'}</div></td>
+                    <td class="mono" style="font-size:12px;">${fmtDurMin(Math.round((s.effective_seconds || s.duration_seconds || 0) / 60))}${(s.call_count || s.email_count) ? `<div class="soft" style="font-size:11px;">${s.call_count ? `${s.call_count} calls` : ''}${s.call_count && s.email_count ? ' · ' : ''}${s.email_count ? `${s.email_count} emails` : ''}</div>` : ''}</td>
+                    <td style="max-width:300px;white-space:pre-line;font-size:12px;">${esc(s.note || '—')}</td>
+                    <td>
+                      ${(s.proof_files || []).length ? `
+                        <div class="row-wrap" style="gap:4px;">
+                          ${s.proof_files.map((pf) => {
+                            const pfUrl = pf.data_url || `/api/activity-attachments/${pf.id}/download`;
+                            return `<a class="badge status-started" style="text-decoration:none;font-size:10.5px;" href="${pfUrl}" download="${esc(pf.original_name)}">📎 ${esc(pf.original_name.slice(0, 22))}</a>`;
+                          }).join('')}
+                        </div>
+                      ` : '<span class="soft" style="font-size:11.5px;">—</span>'}
+                    </td>
+                  </tr>
+                `).join('') || `<tr><td colspan="6" class="empty-state">No activity sessions logged for this date.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-head"><h3>Task Log (${report.tasks.length})</h3></div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Task</th><th>Assignee</th><th>Status</th><th>Priority</th><th>Est. / Actual</th><th>Work Notes &amp; Proof Files</th></tr></thead>
               <tbody>
-                ${report.tasks.map((t) => `
+                ${report.tasks.map((t) => {
+                  const baseNotes = String(t.completion_notes || '').trim();
+                  const extraNotes = (t.stop_notes || [])
+                    .filter((n) => n && n.note && (!baseNotes || !baseNotes.includes(n.note.trim())))
+                    .slice(0, 5);
+                  return `
                   <tr>
                     <td><strong>${t.is_overdue ? '<span class="badge badge-overdue">OVERDUE</span> ' : ''}${esc(t.title)}</strong></td>
                     <td>${esc(t.assignee_name)}</td>
                     <td>${statusBadge(t.status)}</td>
                     <td>${prioBadge(t.priority)}</td>
                     <td class="mono">${fmtDurMin(t.assigned_minutes)} / ${fmtDurMin(t.actual_minutes)}</td>
-                    <td class="muted" style="max-width:290px;">
-                      <div style="white-space:pre-line;font-size:12px;">${esc(t.completion_notes || (t.stop_notes && t.stop_notes[0]?.note) || '—')}</div>
+                    <td class="muted" style="max-width:320px;">
+                      ${baseNotes ? `<div style="white-space:pre-line;font-size:12px;">${esc(baseNotes)}</div>` : ''}
+                      ${extraNotes.length ? `
+                        <div style="margin-top:${baseNotes ? '6px' : '0'};font-size:11.5px;display:flex;flex-direction:column;gap:3px;">
+                          ${extraNotes.map((n) => `<div><span class="soft">[${esc(fmtDateTime(n.created_at))}]</span> ${esc(n.note)}</div>`).join('')}
+                        </div>
+                      ` : (!baseNotes ? '—' : '')}
                       ${(t.proof_files || []).length ? `
                         <div class="row-wrap" style="gap:4px;margin-top:5px;">
                           ${t.proof_files.map((pf) => `<a class="badge status-started" style="text-decoration:none;font-size:10.5px;" href="${pf.data_url || `/api/attachments/${pf.id}/download`}" download="${esc(pf.original_name)}">📎 ${esc(pf.original_name.slice(0, 22))}</a>`).join('')}
@@ -1502,7 +1542,8 @@
                       ` : ''}
                     </td>
                   </tr>
-                `).join('') || `<tr><td colspan="6" class="empty-state">No tasks logged for this date.</td></tr>`}
+                `;
+                }).join('') || `<tr><td colspan="6" class="empty-state">No tasks logged for this date.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -1556,9 +1597,18 @@
     const csvBtn = document.getElementById('rep-csv-btn');
     if (csvBtn) csvBtn.onclick = () => {
       if (!location.hostname.endsWith('github.io')) { location.href = '/api/reports/' + state.reportDate + '/export.csv'; return; }
-      const rows = [['Name','Calling(min)','Calls','Email(min)','Emails','Other(min)','Break(min)','Tasks Done','Assigned','Completion%']];
-      (report.staff_breakdown || []).forEach(s => rows.push([s.name, s.calling_minutes||0, s.call_count||0, s.email_minutes||0, s.email_count||0, s.other_minutes||0, s.break_minutes||0, s.completed||0, s.assigned||0, s.completion_rate||0]));
-      const blob = new Blob([rows.map(r => r.join(',')).join('\r\n')], { type: 'text/csv' });
+      const q = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+      const rows = [
+        ['Name','Calling(min)','Calls','Email(min)','Emails','Other(min)','Break(min)','Tasks Done','Assigned','Completion%'],
+        ...(report.staff_breakdown || []).map(s => [s.name, s.calling_minutes||0, s.call_count||0, s.email_minutes||0, s.email_count||0, s.other_minutes||0, s.break_minutes||0, s.completed||0, s.assigned||0, s.completion_rate||0]),
+        [],
+        ['Task','Assignee','Status','Priority','Notes','Proof Files'],
+        ...(report.tasks || []).map(t => [t.title, t.assignee_name, t.status, t.priority, t.completion_notes || (t.stop_notes||[]).map(n=>n.note).join(' | '), (t.proof_files||[]).map(p=>p.original_name).join('; ')]),
+        [],
+        ['Staff','Activity','Linked Task','Duration(min)','Notes','Proof Files'],
+        ...(report.activity_sessions || []).map(s => [s.user_name, s.activity_type, s.task_title || 'General Work', Math.round((s.effective_seconds||s.duration_seconds||0)/60), s.note || '', (s.proof_files||[]).map(p=>p.original_name).join('; ')]),
+      ];
+      const blob = new Blob([rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'opma-report-' + state.reportDate + '.csv'; a.click();
     };
     container.querySelectorAll('[data-pick-date]').forEach((b) => {
