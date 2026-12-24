@@ -1864,12 +1864,7 @@
       }
     };
 
-    document.querySelectorAll('.demo-pill').forEach((pill) => {
-      pill.onclick = () => {
-        document.getElementById('login-email').value = pill.getAttribute('data-email');
-        document.getElementById('login-password').value = pill.getAttribute('data-pw');
-      };
-    });
+    // Quick demo pills removed for organization security
 
     // Sidebar navigation
     document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -1894,6 +1889,42 @@
       state.user = null;
       showLogin();
     };
+
+    // Change Password modal
+    const chPwBtn = document.getElementById('change-pw-btn');
+    if (chPwBtn) {
+      chPwBtn.onclick = () => {
+        openModal(`
+          <div class="modal-head">
+            <h2>🔒 Change My Password</h2>
+            <button class="icon-btn" id="m-close">&times;</button>
+          </div>
+          <form id="chpw-form" class="stack-md">
+            <div class="field"><label>Current Password</label><input id="cp-old" type="password" required /></div>
+            <div class="field"><label>New Password (min 8 characters recommended)</label><input id="cp-new" type="password" minlength="6" required /></div>
+            <div class="field"><label>Confirm New Password</label><input id="cp-confirm" type="password" minlength="6" required /></div>
+            <div class="modal-foot">
+              <button type="button" class="btn" id="m-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary">Update Password</button>
+            </div>
+          </form>
+        `);
+        document.getElementById('m-close').onclick = closeModal;
+        document.getElementById('m-cancel').onclick = closeModal;
+        document.getElementById('chpw-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const cur = document.getElementById('cp-old').value;
+          const nw = document.getElementById('cp-new').value;
+          const cf = document.getElementById('cp-confirm').value;
+          if (nw !== cf) return toast('New passwords do not match.', 'error');
+          try {
+            await API.post('/api/auth/change-password', { current_password: cur, new_password: nw });
+            closeModal();
+            toast('Password updated securely!', 'success');
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      };
+    }
 
     // Assign Task top button
     document.getElementById('new-task-top-btn').onclick = () => openTaskModal();
