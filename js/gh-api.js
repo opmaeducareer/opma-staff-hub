@@ -531,6 +531,8 @@ window.API = (() => {
     }
 
     if (method === 'POST' && p === '/api/activity/close-work') {
+      const note = String(body.note || '').trim();
+      if (!note) throw new Error('Please add a work summary note before closing.');
       const ts = nowIso();
       const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
       if (open) {
@@ -542,6 +544,7 @@ window.API = (() => {
           t.actual_seconds += Math.max(0, Math.floor((Date.now() - t.active_started_at) / 1000));
           t.active_started_at = null;
           t.status = 'paused';
+          t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
         }
       });
       saveDB(db);
@@ -752,6 +755,10 @@ window.API = (() => {
       const t = db.tasks.find((x) => x.id === Number(tsm[1]));
       if (!t) throw new Error('Task not found');
       const ns = body.status;
+      const note = String(body.note || '').trim();
+      if ((ns === 'paused' || ns === 'completed') && !note) {
+        throw new Error('Please add a work note before stopping or completing this task.');
+      }
       const nowMs = Date.now();
       if (ns === 'started' || ns === 'in_process') {
         if (!t.started_at) t.started_at = nowIso();
@@ -763,12 +770,14 @@ window.API = (() => {
         }
         if (ns === 'completed') {
           t.completed_at = nowIso();
-          if (body.note) t.completion_notes = body.note;
+          if (note) t.completion_notes = note;
+        } else if (ns === 'paused' && note) {
+          t.completion_notes = t.completion_notes ? `${t.completion_notes}\n[Stopped] ${note}` : `[Stopped] ${note}`;
         }
       }
       t.status = ns;
       t.updated_at = nowIso();
-      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status', note: body.note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
+      db.task_logs.push({ id: db.nextIds.log++, task_id: t.id, user_id: user.id, action: 'status', note: note || `Marked ${ns.replace('_', ' ')}`, created_at: nowIso() });
       saveDB(db);
       return { task: enrichTask(db, t, true) };
     }
@@ -878,6 +887,7 @@ window.API = (() => {
         return { ...a, task_title: tk ? tk.title : '', assignee_id: tk ? tk.assignee_id : null };
       });
       rep.attachments = allAtts;
+      rep.tasks = rep.tasks.map((t) => ({ ...t, proof_files: allAtts.filter((a) => a.task_id === t.id) }));
       const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
       if (filterUid > 0) {
         rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
