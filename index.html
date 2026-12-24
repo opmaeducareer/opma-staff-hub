@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OPMA.in Staff Hub — Calling, Email, Work &amp; Break Automation</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- LOGIN VIEW -->
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-shell">
+      <div class="login-hero">
+        <div class="brand-row">
+          <div class="brand-mark">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          </div>
+          <span class="brand-name" id="login-company-name">OPMA.in Staff Hub</span>
+        </div>
+        <h1>OPMA.in Staff<br/>Activity &amp; Task Hub</h1>
+        <p class="hero-sub">Track Calling, Email, Other Work &amp; Break time live, assign tasks with AI, automate reminders &amp; overdue alerts, and generate daily team reports automatically.</p>
+        <div class="hero-features">
+          <div class="hero-feat">
+            <span class="feat-dot feat-indigo"></span>
+            <div><strong>AI Task Assignment</strong><span>Type plain English to auto-assign, set time &amp; build checklists</span></div>
+          </div>
+          <div class="hero-feat">
+            <span class="feat-dot feat-teal"></span>
+            <div><strong>Live Workflow Tracking</strong><span>One-click Start, In Process, Pause &amp; Complete with live timers</span></div>
+          </div>
+          <div class="hero-feat">
+            <span class="feat-dot feat-amber"></span>
+            <div><strong>Auto Alerts &amp; Escalations</strong><span>Automatic deadline reminders, overdue alerts &amp; recurring tasks</span></div>
+          </div>
+          <div class="hero-feat">
+            <span class="feat-dot feat-rose"></span>
+            <div><strong>Automated Daily Reports</strong><span>AI summaries, staff efficiency metrics, CSV &amp; printable PDF</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-card">
+        <h2>Sign in to workspace</h2>
+        <p class="muted">Enter your account credentials to continue.</p>
+        <form id="login-form" class="stack-md">
+          <div class="field">
+            <label for="login-email">Email Address</label>
+            <input id="login-email" type="email" autocomplete="email" placeholder="you@company.com" required />
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="Enter your password" required />
+          </div>
+          <div id="login-error" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-block" id="login-submit">Sign In</button>
+        </form>
+
+        <div class="demo-box">
+          <div class="demo-title">Quick Demo Login</div>
+          <div class="demo-pills">
+            <button type="button" class="demo-pill" data-email="vijay@opma.in" data-pw="admin123">
+              <span class="pill-role role-admin">HR &amp; Admin</span>
+              <span>Vijay</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="mayank@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">Operations</span>
+              <span>Mayank</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="anish@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">Call/Field</span>
+              <span>Anish</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="vivek@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">Call/Field</span>
+              <span>Vivek</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="dhiren@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">Accounts</span>
+              <span>Dhiren</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="riya@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">Designer</span>
+              <span>Riya</span>
+            </button>
+            <button type="button" class="demo-pill" data-email="janvi@opma.in" data-pw="staff123">
+              <span class="pill-role role-staff">DM/Telecall</span>
+              <span>Janvi</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- APP SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark sm">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <div class="brand-meta">
+          <strong id="sidebar-company-name">TaskFlow AI</strong>
+          <span id="sidebar-role-badge">Workspace</span>
+        </div>
+        <button class="icon-btn mobile-only" id="sidebar-close" aria-label="Close menu">&times;</button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button class="nav-item active" data-view="dashboard">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="tasks">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>Tasks</span>
+          <span class="nav-badge hidden" id="nav-overdue-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="focus">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>My Focus &amp; Timer</span>
+        </button>
+        <button class="nav-item admin-only" data-view="staff">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Staff &amp; Workload</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>Daily Reports</span>
+        </button>
+        <button class="nav-item admin-only" data-view="automation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Automation &amp; AI</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="auto-pill" id="auto-status-pill">
+          <span class="pulse-dot"></span>
+          <span>Auto-Pilot Active</span>
+        </div>
+        <div class="user-card">
+          <div class="avatar" id="user-avatar">A</div>
+          <div class="user-info">
+            <strong id="user-name">User</strong>
+            <span id="user-title">Role</span>
+          </div>
+          <button class="icon-btn" id="logout-btn" title="Sign out">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="menu-toggle" aria-label="Open menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 id="page-title">Dashboard</h1>
+            <div class="topbar-sub" id="topbar-clock">—</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="btn btn-primary btn-sm admin-only" id="new-task-top-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Assign Task</span>
+          </button>
+          <button class="icon-btn" id="desktop-notif-btn" title="Enable browser alerts &amp; sound">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          </button>
+          <button class="icon-btn" id="theme-toggle" title="Toggle light/dark mode">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <div class="notif-wrap">
+            <button class="icon-btn" id="notif-toggle" title="Notifications">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="notif-count hidden" id="notif-badge">0</span>
+            </button>
+            <div class="notif-dropdown hidden" id="notif-dropdown">
+              <div class="notif-head">
+                <strong>Notifications</strong>
+                <button class="link-btn" id="notif-mark-all">Mark all read</button>
+              </div>
+              <div class="notif-list" id="notif-list"></div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- LIVE OPMA.in ACTIVITY BAR -->
+      <div class="activity-bar no-print" id="activity-bar">
+        <div class="activity-bar-left">
+          <span class="activity-label">My Live Status:</span>
+          <div class="activity-btns">
+            <button class="act-btn act-calling" data-act="calling">📞 Calling</button>
+            <button class="act-btn act-email" data-act="email">✉️ Email</button>
+            <button class="act-btn act-other" data-act="other">📋 Other Work</button>
+            <button class="act-btn act-break" data-act="break">☕ Break</button>
+            <button class="act-btn act-stop" data-act="stop">⏹ Stop</button>
+          </div>
+        </div>
+        <div class="activity-bar-right">
+          <button class="btn btn-xs btn-soft" id="act-add-call" title="Log 1 completed call">📞 +1 Call</button>
+          <button class="btn btn-xs btn-soft" id="act-add-email" title="Log 1 sent email">✉️ +1 Email</button>
+          <span class="timer-pill" id="act-live-timer">Idle · 00:00:00</span>
+        </div>
+      </div>
+
+      <main class="content" id="view-container">
+        <!-- Views rendered dynamically -->
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL OVERLAY -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div id="modal-box" class="modal-box"></div>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="./js/gh-api.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>
