@@ -1496,6 +1496,31 @@
     const selectedEmp = state.users.find((u) => String(u.id) === String(state.reportUserId));
     const reportHeading = selectedEmp ? `${selectedEmp.name} — Individual Employee Report` : 'All Employees — Combined Report';
 
+    const reportTotalActSec = (report.staff_breakdown || []).reduce(
+      (sum, s) => sum + Number(s.calling_seconds ?? (s.calling_minutes || 0) * 60) + Number(s.email_seconds ?? (s.email_minutes || 0) * 60) + Number(s.other_seconds ?? (s.other_minutes || 0) * 60),
+      0
+    );
+    const reportCallSec = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.calling_seconds ?? (s.calling_minutes || 0) * 60), 0);
+    const reportEmailSec = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.email_seconds ?? (s.email_minutes || 0) * 60), 0);
+    const reportOtherSec = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.other_seconds ?? (s.other_minutes || 0) * 60), 0);
+    const reportBreakSec = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.break_seconds ?? (s.break_minutes || 0) * 60), 0);
+    const reportCalls = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.call_count || 0), 0);
+    const reportEmails = (report.staff_breakdown || []).reduce((sum, s) => sum + Number(s.email_count || 0), 0);
+    const taskTrackedMin = Number(st.actual_minutes || 0);
+    const displayTracked = taskTrackedMin > 0 ? fmtDurMin(taskTrackedMin) : fmtWorkDur(reportTotalActSec);
+    const displayTrackedSub = taskTrackedMin > 0
+      ? (reportTotalActSec > 0 ? `Tasks: ${fmtDurMin(taskTrackedMin)} · Activity: ${fmtWorkDur(reportTotalActSec)}` : `Tasks only`)
+      : (reportTotalActSec > 0 ? `Activity: ${fmtWorkDur(reportTotalActSec)} · ${reportCalls} calls, ${reportEmails} emails` : `No time tracked yet`);
+    const st_kpi_html = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><span class="kpi-label">Total Tasks</span><strong class="kpi-val">${st.total}</strong></div>
+          <div class="kpi-card kpi-emerald"><span class="kpi-label">Completed</span><strong class="kpi-val">${st.completed}</strong><span class="kpi-sub">${st.completion_rate}% rate</span></div>
+          <div class="kpi-card kpi-blue"><span class="kpi-label">📞 Calling</span><strong class="kpi-val">${fmtWorkDur(reportCallSec)}</strong><span class="kpi-sub">${reportCalls} ${reportCalls === 1 ? 'call' : 'calls'}</span></div>
+          <div class="kpi-card kpi-rose"><span class="kpi-label">✉️ Email</span><strong class="kpi-val">${fmtWorkDur(reportEmailSec)}</strong><span class="kpi-sub">${reportEmails} ${reportEmails === 1 ? 'email' : 'emails'}</span></div>
+          <div class="kpi-card"><span class="kpi-label">Assigned Time</span><strong class="kpi-val">${fmtDurMin(st.assigned_minutes)}</strong><span class="kpi-sub">Break: ${fmtWorkDur(reportBreakSec)} · Other: ${fmtWorkDur(reportOtherSec)}</span></div>
+          <div class="kpi-card kpi-indigo"><span class="kpi-label">Actual Tracked</span><strong class="kpi-val">${displayTracked}</strong><span class="kpi-sub">${esc(displayTrackedSub)}</span></div>
+        </div>
+    `;
     container.innerHTML = `
       <div class="stack-lg">
         <div class="filter-bar no-print">
@@ -1536,14 +1561,7 @@
           </div>
         </div>
 
-        <div class="kpi-grid">
-          <div class="kpi-card"><span class="kpi-label">Total Tasks</span><strong class="kpi-val">${st.total}</strong></div>
-          <div class="kpi-card kpi-emerald"><span class="kpi-label">Completed</span><strong class="kpi-val">${st.completed}</strong><span class="kpi-sub">${st.completion_rate}% rate</span></div>
-          <div class="kpi-card kpi-blue"><span class="kpi-label">In Process</span><strong class="kpi-val">${(st.started || 0) + (st.in_process || 0)}</strong></div>
-          <div class="kpi-card kpi-rose"><span class="kpi-label">Overdue</span><strong class="kpi-val">${st.overdue}</strong></div>
-          <div class="kpi-card"><span class="kpi-label">Assigned Time</span><strong class="kpi-val">${fmtDurMin(st.assigned_minutes)}</strong></div>
-          <div class="kpi-card kpi-indigo"><span class="kpi-label">Actual Tracked</span><strong class="kpi-val">${fmtDurMin(st.actual_minutes)}</strong></div>
-        </div>
+        ${st_kpi_html}
 
         <div class="card">
           <div class="card-head"><h3>Staff Performance &amp; OPMA.in Activity Breakdown</h3></div>
@@ -1562,7 +1580,12 @@
                     <td class="mono" style="${s.over_break_limit ? 'color:var(--rose);font-weight:700;' : ''}">${fmtWorkDur(s.break_seconds ?? (s.break_minutes || 0) * 60)}${s.over_break_limit ? '<div style="font-size:10px;">OVER LIMIT</div>' : ''}</td>
                     <td><strong style="color:var(--emerald)">${s.completed}/${s.assigned}</strong></td>
                     <td><strong style="color:${s.overdue ? 'var(--rose)' : 'inherit'}">${s.overdue}</strong></td>
-                    <td class="mono">${fmtDurMin(s.actual_minutes)} / ${fmtDurMin(s.assigned_minutes)}${s.assigned_minutes === 240 ? '<div class="soft" style="font-size:10px;">Half Day</div>' : (s.assigned_minutes === 480 ? '<div class="soft" style="font-size:10px;">Full Day</div>' : '')}</td>
+                    <td class="mono">${(() => {
+                      const actSec = Number(s.calling_seconds ?? (s.calling_minutes || 0) * 60) + Number(s.email_seconds ?? (s.email_minutes || 0) * 60) + Number(s.other_seconds ?? (s.other_minutes || 0) * 60);
+                      const tag = s.assigned_minutes === 240 ? '<div class="soft" style="font-size:10px;">Half Day</div>' : (s.assigned_minutes === 480 ? '<div class="soft" style="font-size:10px;">Full Day</div>' : '');
+                      const actSub = actSec > 0 ? `<div class="soft" style="font-size:10.5px;">Work: ${fmtWorkDur(actSec)}</div>` : '';
+                      return `${fmtDurMin(s.actual_minutes)} / ${fmtDurMin(s.assigned_minutes)}${tag}${actSub}`;
+                    })()}</td>
                     <td>
                       <div class="row" style="min-width:90px;">
                         <div class="progress emerald flex-1"><span style="width:${s.completion_rate}%"></span></div>
