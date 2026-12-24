@@ -485,11 +485,13 @@ window.API = (() => {
 
     if (method === 'GET' && p === '/api/auth/me') {
       const active = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at) || null;
+      const sum = getActivitySummary(db, todayStr(), user.id);
       return {
         user: sanitizeUser(user),
         company_name: db.settings.company_name,
         unread_notifications: db.notifications.filter((n) => n.user_id === user.id && !n.is_read).length,
         active_activity: active,
+        today_user: sum.users[0] || null,
         automation: { enabled: db.settings.automation_enabled === 'true', last_run_at: nowIso() },
       };
     }
@@ -586,26 +588,31 @@ window.API = (() => {
 
     if (method === 'POST' && p === '/api/activity/counter') {
       const kind = body.kind === 'email' ? 'email' : 'calling';
+      const amount = Math.max(1, Math.min(500, Math.round(Number(body.delta) || 1)));
       const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at && s.activity_type === kind);
+      let session;
       if (open) {
-        if (kind === 'email') open.email_count += 1;
-        else open.call_count += 1;
+        if (kind === 'email') open.email_count = Number(open.email_count || 0) + amount;
+        else open.call_count = Number(open.call_count || 0) + amount;
+        session = open;
       } else {
         const ts = nowIso();
-        db.activity_sessions.unshift({
+        session = {
           id: db.nextIds.activity++,
           user_id: user.id,
           activity_type: kind,
-          note: `Logged 1 ${kind}`,
-          call_count: kind === 'calling' ? 1 : 0,
-          email_count: kind === 'email' ? 1 : 0,
+          note: String(body.note || `Logged ${amount} ${kind === 'email' ? 'email(s)' : 'call(s)'}`),
+          call_count: kind === 'calling' ? amount : 0,
+          email_count: kind === 'email' ? amount : 0,
           started_at: ts,
           ended_at: ts,
           duration_seconds: 0,
-        });
+        };
+        db.activity_sessions.unshift(session);
       }
       saveDB(db);
-      return { ok: true };
+      const sum = getActivitySummary(db, todayStr(), user.id);
+      return { ok: true, session, today_user: sum.users[0] || null };
     }
 
     if (method === 'GET' && p === '/api/dashboard') {
