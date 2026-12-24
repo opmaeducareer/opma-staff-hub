@@ -3,18 +3,18 @@
 // OPMA.in Staff Hub — Standalone GitHub Pages Client-Side Backend + Optional Private GitHub Sync
 // NOTE: Runs 100% in the browser on GitHub Pages (zero secrets embedded in public code).
 window.API = (() => {
-  const STORE_KEY = 'opma_hub_state_v1';
+  const STORE_KEY = 'opma_hub_state_v2';
   const SESSION_KEY = 'opma_hub_session_user_id';
   const GH_CFG_KEY = 'opma_hub_gh_sync_cfg';
 
   const DEFAULT_EMPLOYEES = [
-    { id: 1, name: 'Vijay', email: 'vijay@opma.in', pw: 'admin123', role: 'admin', department: 'HR & Admin', job_title: 'HR & Admin', avatar_color: '#4f46e5', is_active: true },
-    { id: 2, name: 'Mayank', email: 'mayank@opma.in', pw: 'staff123', role: 'staff', department: 'Operations', job_title: 'Executive', avatar_color: '#0ea5e9', is_active: true },
-    { id: 3, name: 'Anish', email: 'anish@opma.in', pw: 'staff123', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#0d9488', is_active: true },
-    { id: 4, name: 'Vivek', email: 'vivek@opma.in', pw: 'staff123', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#2563eb', is_active: true },
-    { id: 5, name: 'Dhiren', email: 'dhiren@opma.in', pw: 'staff123', role: 'staff', department: 'Accounts & Back Process', job_title: 'Accountant & Back Process', avatar_color: '#d97706', is_active: true },
-    { id: 6, name: 'Riya', email: 'riya@opma.in', pw: 'staff123', role: 'staff', department: 'Design', job_title: 'Designer', avatar_color: '#db2777', is_active: true },
-    { id: 7, name: 'Janvi', email: 'janvi@opma.in', pw: 'staff123', role: 'staff', department: 'Digital Marketing', job_title: 'Digital Marketing, Telecaller & Receptionist', avatar_color: '#7c3aed', is_active: true },
+    { id: 1, name: 'Vijay', email: 'vijay@opma.in', pw: 'vijay@2027', role: 'admin', department: 'HR & Admin', job_title: 'HR & Admin', avatar_color: '#4f46e5', is_active: true },
+    { id: 2, name: 'Mayank', email: 'mayank@opma.in', pw: 'mayank@2027', role: 'staff', department: 'Operations', job_title: 'Executive', avatar_color: '#0ea5e9', is_active: true },
+    { id: 3, name: 'Anish', email: 'anish@opma.in', pw: 'anish@2027', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#0d9488', is_active: true },
+    { id: 4, name: 'Vivek', email: 'vivek@opma.in', pw: 'vivek@2027', role: 'staff', department: 'Calling & Field', job_title: 'Calling, Email, Follow-up, Marketing & Field Work', avatar_color: '#2563eb', is_active: true },
+    { id: 5, name: 'Dhiren', email: 'dhiren@opma.in', pw: 'dhiren@2027', role: 'staff', department: 'Accounts & Back Process', job_title: 'Accountant & Back Process', avatar_color: '#d97706', is_active: true },
+    { id: 6, name: 'Riya', email: 'riya@opma.in', pw: 'riya@2027', role: 'staff', department: 'Design', job_title: 'Designer', avatar_color: '#db2777', is_active: true },
+    { id: 7, name: 'Janvi', email: 'janvi@opma.in', pw: 'janvi@2027', role: 'staff', department: 'Digital Marketing', job_title: 'Digital Marketing, Telecaller & Receptionist', avatar_color: '#7c3aed', is_active: true },
   ];
 
   const DEFAULT_SETTINGS = {
@@ -65,10 +65,11 @@ window.API = (() => {
   function freshState() {
     const ts = nowIso();
     return {
-      nextIds: { user: 8, task: 1, subtask: 1, log: 1, notif: 1, activity: 1, auto: 2 },
+      nextIds: { user: 8, task: 1, subtask: 1, log: 1, notif: 1, activity: 1, attachment: 1, auto: 2 },
       users: DEFAULT_EMPLOYEES.map((u) => ({ ...u, created_at: ts })),
       tasks: [],
       subtasks: [],
+      attachments: [],
       task_logs: [],
       time_entries: [],
       activity_sessions: [],
@@ -131,6 +132,7 @@ window.API = (() => {
     const u = db.users.find((x) => x.id === t.assignee_id);
     const c = db.users.find((x) => x.id === t.created_by);
     const subs = db.subtasks.filter((s) => s.task_id === t.id).sort((a, b) => a.sort_order - b.sort_order);
+    const atts = (db.attachments || []).filter((a) => a.task_id === t.id);
     const out = {
       ...t,
       assignee_name: u ? u.name : 'Unassigned',
@@ -143,9 +145,11 @@ window.API = (() => {
       is_overdue: Boolean(t.due_at && Date.parse(t.due_at) < Date.now() && t.status !== 'completed'),
       subtask_total: subs.length,
       subtask_done: subs.filter((s) => s.is_done).length,
+      attachment_count: atts.length,
     };
     if (includeDetails) {
       out.subtasks = subs;
+      out.attachments = atts;
       out.logs = db.task_logs.filter((l) => l.task_id === t.id).slice().reverse().map((l) => {
         const lu = db.users.find((x) => x.id === l.user_id);
         return { ...l, user_name: lu ? lu.name : 'Auto-Pilot', user_color: lu ? lu.avatar_color : '#4f46e5' };
@@ -756,7 +760,36 @@ window.API = (() => {
 
     const cm = p.match(/^\/api\/tasks\/(\d+)\/comments$/);
     if (method === 'POST' && cm) {
-      db.task_logs.push({ id: db.nextIds.log++, task_id: Number(cm[1]), user_id: user.id, action: 'comment', note: String(body.note || ''), created_at: nowIso() });
+      db.task_logs.push({ id: db.nextIds.log++, task_id: Number(cm[1]), user_id: user.id, action: body.silent ? 'admin_note' : 'comment', note: String(body.note || ''), created_at: nowIso() });
+      saveDB(db);
+      return { ok: true };
+    }
+
+    const attAdd = p.match(/^\/api\/tasks\/(\d+)\/attachments$/);
+    if (method === 'POST' && attAdd) {
+      if (!db.attachments) db.attachments = [];
+      if (!db.nextIds.attachment) db.nextIds.attachment = 1;
+      const sz = Number(body.size_bytes || 0);
+      if (sz > 1.8 * 1024 * 1024) throw new Error('On GitHub Pages browser mode, max file size is ~1.5 MB per file (use localhost server for up to 25 MB files).');
+      const att = {
+        id: db.nextIds.attachment++,
+        task_id: Number(attAdd[1]),
+        uploaded_by: user.id,
+        uploader_name: user.name,
+        original_name: String(body.name || 'file'),
+        mime_type: String(body.mime_type || 'application/octet-stream'),
+        size_bytes: sz,
+        data_url: String(body.data_base64 || ''),
+        created_at: nowIso(),
+      };
+      db.attachments.unshift(att);
+      db.task_logs.push({ id: db.nextIds.log++, task_id: att.task_id, user_id: user.id, action: 'attachment', note: `Uploaded file: ${att.original_name}`, created_at: nowIso() });
+      saveDB(db);
+      return { attachment: att };
+    }
+    const attDel = p.match(/^\/api\/attachments\/(\d+)$/);
+    if (method === 'DELETE' && attDel) {
+      db.attachments = (db.attachments || []).filter((a) => a.id !== Number(attDel[1]));
       saveDB(db);
       return { ok: true };
     }
@@ -788,7 +821,23 @@ window.API = (() => {
     }
     const rm = p.match(/^\/api\/reports\/(\d{4}-\d{2}-\d{2})$/);
     if (method === 'GET' && rm) {
-      return { report: buildReport(db, rm[1]) };
+      const rep = buildReport(db, rm[1]);
+      const allAtts = (db.attachments || []).map((a) => {
+        const tk = db.tasks.find((t) => t.id === a.task_id);
+        return { ...a, task_title: tk ? tk.title : '', assignee_id: tk ? tk.assignee_id : null };
+      });
+      rep.attachments = allAtts;
+      const filterUid = isAdmin ? Number(url.searchParams.get('user_id') || 0) : user.id;
+      if (filterUid > 0) {
+        rep.staff_breakdown = rep.staff_breakdown.filter((s) => s.user_id === filterUid);
+        rep.tasks = rep.tasks.filter((t) => t.assignee_id === filterUid);
+        rep.attachments = allAtts.filter((a) => a.uploaded_by === filterUid || a.assignee_id === filterUid);
+        const sb = rep.staff_breakdown[0];
+        if (sb) {
+          rep.stats = { ...rep.stats, total: sb.assigned, completed: sb.completed, in_process: sb.in_process, overdue: sb.overdue, assigned_minutes: sb.assigned_minutes, actual_minutes: sb.actual_minutes, completion_rate: sb.completion_rate };
+        }
+      }
+      return { report: rep };
     }
 
     if (method === 'GET' && p === '/api/settings' && isAdmin) {
