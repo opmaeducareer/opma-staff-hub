@@ -297,6 +297,27 @@
       state.sse.close();
       state.sse = null;
     }
+    if (window.API && typeof window.API.startLiveSync === 'function') {
+      window.API.startLiveSync((evt) => {
+        if (evt && Array.isArray(evt.newNotifs) && evt.newNotifs.length > 0) {
+          evt.newNotifs.forEach((n) => {
+            playChime();
+            showDesktopNotification(n.title, n.message);
+            toast(n.title, n.type === 'overdue' ? 'error' : n.type === 'reminder' ? 'warn' : 'info');
+          });
+          loadNotifications();
+        }
+        if (evt && evt.changed) {
+          loadNotifications();
+          const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
+          if (!modalOpen && ['dashboard', 'tasks', 'focus', 'staff', 'reports'].includes(state.view)) {
+            renderView(false);
+          }
+          refreshActivityTaskDropdown();
+        }
+      });
+      return;
+    }
     if (location.hostname.endsWith('github.io') || location.protocol === 'file:') return; const es = new EventSource('/api/events');
     es.addEventListener('notification', (e) => {
       try {
@@ -2429,6 +2450,7 @@
 
     // Logout
     document.getElementById('logout-btn').onclick = async () => {
+      if (window.API && typeof window.API.stopLiveSync === 'function') window.API.stopLiveSync();
       await API.post('/api/auth/logout', {});
       state.user = null;
       showLogin();
