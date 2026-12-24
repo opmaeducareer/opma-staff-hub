@@ -45,7 +45,7 @@
         <form id="login-form" class="stack-md">
           <div class="field">
             <label for="login-email">Email Address</label>
-            <input id="login-email" type="email" autocomplete="email" placeholder="you@company.com" required />
+            <input id="login-email" type="email" autocomplete="email" placeholder="you@opma.in" required />
           </div>
           <div class="field">
             <label for="login-password">Password</label>
@@ -55,38 +55,8 @@
           <button type="submit" class="btn btn-primary btn-block" id="login-submit">Sign In</button>
         </form>
 
-        <div class="demo-box">
-          <div class="demo-title">Quick Demo Login</div>
-          <div class="demo-pills">
-            <button type="button" class="demo-pill" data-email="vijay@opma.in" data-pw="vijay@2027">
-              <span class="pill-role role-admin">HR &amp; Admin</span>
-              <span>Vijay</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="mayank@opma.in" data-pw="mayank@2027">
-              <span class="pill-role role-staff">Operations</span>
-              <span>Mayank</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="anish@opma.in" data-pw="anish@2027">
-              <span class="pill-role role-staff">Call/Field</span>
-              <span>Anish</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="vivek@opma.in" data-pw="vivek@2027">
-              <span class="pill-role role-staff">Call/Field</span>
-              <span>Vivek</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="dhiren@opma.in" data-pw="dhiren@2027">
-              <span class="pill-role role-staff">Accounts</span>
-              <span>Dhiren</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="riya@opma.in" data-pw="riya@2027">
-              <span class="pill-role role-staff">Designer</span>
-              <span>Riya</span>
-            </button>
-            <button type="button" class="demo-pill" data-email="janvi@opma.in" data-pw="janvi@2027">
-              <span class="pill-role role-staff">DM/Telecall</span>
-              <span>Janvi</span>
-            </button>
-          </div>
+        <div class="demo-box" style="text-align:center;">
+          <div class="soft" style="font-size:12px;">🔒 Protected OPMA.in Organization Portal<br/>Contact HR &amp; Admin (<strong>vijay@opma.in</strong>) if you need access or a password reset.</div>
         </div>
       </div>
     </div>
@@ -145,6 +115,9 @@
             <strong id="user-name">User</strong>
             <span id="user-title">Role</span>
           </div>
+          <button class="icon-btn" id="change-pw-btn" title="Change my password">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </button>
           <button class="icon-btn" id="logout-btn" title="Sign out">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           </button>
