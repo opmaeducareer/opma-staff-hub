@@ -476,6 +476,7 @@ window.API = (() => {
 
     if (method === 'POST' && p === '/api/activity/switch') {
       const type = String(body.activity_type || '').toLowerCase();
+      const taskId = body.task_id ? Number(body.task_id) : null;
       const ts = nowIso();
       const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
       if (open) {
@@ -484,11 +485,19 @@ window.API = (() => {
       }
       let active = null;
       if (type !== 'stop' && type !== 'idle') {
+        const linked = taskId ? db.tasks.find((t) => t.id === taskId) : null;
+        if (linked && type !== 'break' && (linked.status === 'pending' || linked.status === 'paused')) {
+          linked.status = 'started';
+          linked.started_at = linked.started_at || ts;
+          linked.active_started_at = linked.active_started_at || Date.now();
+        }
         active = {
           id: db.nextIds.activity++,
           user_id: user.id,
           activity_type: type,
-          note: String(body.note || '').trim(),
+          task_id: linked ? linked.id : null,
+          task_title: linked ? linked.title : null,
+          note: String(body.note || (linked ? linked.title : '')).trim(),
           call_count: 0,
           email_count: 0,
           started_at: ts,
@@ -499,6 +508,25 @@ window.API = (() => {
       }
       saveDB(db);
       return { active };
+    }
+
+    if (method === 'POST' && p === '/api/activity/close-work') {
+      const ts = nowIso();
+      const open = db.activity_sessions.find((s) => s.user_id === user.id && !s.ended_at);
+      if (open) {
+        open.ended_at = ts;
+        open.duration_seconds = Math.max(0, Math.floor((Date.parse(ts) - Date.parse(open.started_at)) / 1000));
+      }
+      db.tasks.forEach((t) => {
+        if (t.assignee_id === user.id && t.active_started_at) {
+          t.actual_seconds += Math.max(0, Math.floor((Date.now() - t.active_started_at) / 1000));
+          t.active_started_at = null;
+          t.status = 'paused';
+        }
+      });
+      saveDB(db);
+      const sum = getActivitySummary(db, todayStr(), user.id);
+      return { ok: true, today_user: sum.users[0] || {} };
     }
 
     if (method === 'POST' && p === '/api/activity/counter') {
